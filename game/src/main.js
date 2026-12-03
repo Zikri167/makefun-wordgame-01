@@ -1,8 +1,16 @@
 // Echo Chain main: game state, screen flow, timer, and sound.
 
-import { isDictionaryWord, pickStartWord } from "./dictionary.js";
-import { checkWord, findExampleWord, isRuleSolvable, pickRule, ruleById } from "./rules.js";
-import { scoreWord, timerForCorrectCount } from "./scoring.js";
+import { countStartingWith, isDictionaryWord, pickStartWord, suggestWords } from "./dictionary.js";
+import {
+  checkWord,
+  findExampleWord,
+  findRandomExampleWord,
+  isRuleSolvable,
+  pickRuleForLevel,
+  ruleById,
+  solutionsFor,
+} from "./rules.js";
+import { levelForCorrectCount, scoreWord, timerForCorrectCount } from "./scoring.js";
 import { checklistHtml, renderEnd, renderPlay, renderStart, scoreLineFor, updateTimerDom } from "./render.js";
 import { bindGameInput, focusWordInput } from "./input.js";
 import { readShotName, sceneForShot, seededRandom } from "./shots.js";
@@ -25,16 +33,25 @@ const state = {
   bestStreak: 0,
   hearts: 3,
   correctCount: 0,
+  level: 1,
   timeLeft: 15,
   timerTotal: 15,
-  hintUsed: false,
+  hintStage: 0,
   hintText: "",
+  failedAttempts: 0,
+  exampleWord: "",
+  solutionsCount: 0,
+  lastSaveWord: "",
+  levelUpText: "",
   message: "",
   scoreLine: "",
   floatText: "",
   shaking: false,
   muted: false,
   bestScore: Number(window.localStorage.getItem("echoChainBest") || 0),
+  bestChain: Number(window.localStorage.getItem("echoChainBestChain") || 0),
+  newBestScore: false,
+  newBestChain: false,
   timerId: null,
   lastTick: 0,
   staged: Boolean(shotName),
@@ -123,8 +140,9 @@ function startTimer() {
 function resetTimer() {
   state.timerTotal = timerForCorrectCount(state.correctCount);
   state.timeLeft = state.timerTotal;
-  state.hintUsed = false;
+  state.hintStage = 0;
   state.hintText = "";
+  state.failedAttempts = 0;
   startTimer();
 }
 
@@ -132,9 +150,21 @@ function neededLetter() {
   return state.prompt ? state.prompt.slice(-1).toLowerCase() : "a";
 }
 
+// Keep the rule card honest: how many words fit right now, and the masked
+// shape of one real answer for the current letter.
+function refreshExample() {
+  const solutions = solutionsFor(neededLetter(), state.rule, state.used);
+  state.solutionsCount = solutions.length;
+  state.exampleWord = solutions.length > 0
+    ? solutions[Math.floor(random() * solutions.length) % solutions.length]
+    : "";
+}
+
 function chooseRuleForPrompt() {
-  state.rule = pickRule(neededLetter(), state.used, random());
+  state.level = levelForCorrectCount(state.correctCount);
+  state.rule = pickRuleForLevel(neededLetter(), state.used, random(), state.level);
   state.wordsUntilRuleChange = 3;
+  refreshExample();
 }
 
 function freshPromptWord() {
@@ -157,6 +187,11 @@ function startGame() {
   state.bestStreak = 0;
   state.hearts = 3;
   state.correctCount = 0;
+  state.level = 1;
+  state.lastSaveWord = "";
+  state.levelUpText = "";
+  state.newBestScore = false;
+  state.newBestChain = false;
   state.message = "Type a word that starts with the highlighted letter.";
   state.scoreLine = "";
   state.floatText = "";
@@ -171,9 +206,16 @@ function endGame() {
   stopTimer();
   state.screen = "end";
   state.streak = 0;
-  if (state.score > state.bestScore) {
+  state.newBestScore = state.score > state.bestScore;
+  if (state.newBestScore) {
     state.bestScore = state.score;
     window.localStorage.setItem("echoChainBest", String(state.bestScore));
+  }
+  const chained = Math.max(0, state.chain.length - 1);
+  state.newBestChain = chained > state.bestChain;
+  if (state.newBestChain) {
+    state.bestChain = chained;
+    window.localStorage.setItem("echoChainBestChain", String(state.bestChain));
   }
   playTone("over");
   announce(`Game over. Final score ${state.score}.`);
@@ -185,6 +227,8 @@ function loseHeart(reason, exampleWord) {
   state.streak = 0;
   state.input = "";
   state.floatText = "";
+  state.levelUpText = "";
+  if (exampleWord) state.lastSaveWord = exampleWord;
   if (state.hearts <= 0) {
     state.message = reason;
     endGame();
@@ -218,7 +262,14 @@ function firstFailedCheck(checks) {
 function failureMessage(check, clean) {
   if (!clean) return "Type a word first, then press Submit.";
   if (check.id === "start") return `That word must start with ${neededLetter().toUpperCase()}.`;
-  if (check.id === "dictionary") return "That word is not in the built-in dictionary.";
+  if (check.id === "dictionary") {
+    // Forgiving dictionary: a near-miss spelling gets a helpful nudge.
+    const suggestion = suggestWords(clean).find(
+      (word) => word[0] === neededLetter() && state.rule.test(word) && !state.used.has(word),
+    );
+    if (suggestion) return `Close! Did you mean "${suggestion}"?`;
+    return "That word is not in the built-in dictionary.";
+  }
   if (check.id === "rule") return `That word breaks the rule card: ${state.rule.name}.`;
   if (check.id === "fresh") return "That word was already used in this chain.";
   return "That word does not fit yet. Check the checklist.";
@@ -229,9 +280,14 @@ function submitWord() {
   const result = checkWord(state.input, state.prompt, state.rule, state.used, isDictionaryWord);
   if (!result.allOk) {
     const failed = firstFailedCheck(result.checks);
+    state.failedAttempts += 1;
     state.message = failureMessage(failed, result.clean);
+    if (state.failedAttempts >= 2 && state.exampleWord) {
+      state.message += ` Psst: ${state.solutionsCount} words fit — one starts with ${state.exampleWord.slice(0, 2).toUpperCase()}…`;
+    }
     state.scoreLine = "";
     state.floatText = "";
+    state.levelUpText = "";
     state.shaking = true;
     playTone("wrong");
     announce(state.message);
@@ -245,6 +301,7 @@ function submitWord() {
   }
 
   const word = result.clean;
+  const levelBefore = levelForCorrectCount(state.correctCount);
   const nextStreak = state.streak + 1;
   const breakdown = scoreWord(word, state.timeLeft, nextStreak);
   state.score += breakdown.total;
@@ -258,8 +315,21 @@ function submitWord() {
   state.message = `Yes! ${word} joins the chain.`;
   state.scoreLine = scoreLineFor(breakdown);
   state.floatText = `+${breakdown.total}`;
+  state.levelUpText = "";
   state.shaking = false;
   playTone("correct");
+
+  const levelAfter = levelForCorrectCount(state.correctCount);
+  if (levelAfter > levelBefore) {
+    if (state.hearts < 3) {
+      state.hearts += 1;
+      state.levelUpText = `LEVEL ${levelAfter}! +1 heart`;
+    } else {
+      state.score += 100;
+      state.levelUpText = `LEVEL ${levelAfter}! Hearts full: +100 points`;
+    }
+    playTone("click");
+  }
 
   state.wordsUntilRuleChange -= 1;
   if (state.wordsUntilRuleChange <= 0) {
@@ -269,24 +339,39 @@ function submitWord() {
     // The new prompt letter may leave the current card with too few answers.
     chooseRuleForPrompt();
     state.message = `Yes! ${word} joins the chain. The rule card changed to keep the chain solvable.`;
+  } else {
+    refreshExample();
+  }
+
+  const starts = countStartingWith(neededLetter());
+  if (starts < 80) {
+    state.message += ` Tough letter: only ${starts} dictionary words start with ${neededLetter().toUpperCase()}.`;
   }
   resetTimer();
   announce(state.message);
   draw();
 }
 
+// Two-stage hints: first the shape of an answer, then the answer itself.
 function useHint() {
-  if (state.screen !== "play" || state.hintUsed) return;
-  const example = findExampleWord(neededLetter(), state.rule, state.used);
+  if (state.screen !== "play" || state.hintStage >= 2) return;
+  const example = findRandomExampleWord(neededLetter(), state.rule, state.used, random());
   if (!example) {
     state.message = "No hint is available for this prompt.";
     draw();
     return;
   }
-  state.hintUsed = true;
-  state.score = Math.max(0, state.score - 15);
-  state.hintText = example.slice(0, 2);
-  state.message = `Hint: a valid word starts with ${state.hintText.toUpperCase()}… (−15 points)`;
+  if (state.hintStage === 0) {
+    state.hintStage = 1;
+    state.score = Math.max(0, state.score - 15);
+    state.hintText = example.slice(0, 2);
+    state.message = `Hint: ${state.solutionsCount} words fit. One starts with ${state.hintText.toUpperCase()}… (−15 points)`;
+  } else {
+    state.hintStage = 2;
+    state.score = Math.max(0, state.score - 40);
+    state.hintText = example;
+    state.message = `Reveal: "${example}" works. Type it before the bar runs out! (−40 points)`;
+  }
   playTone("click");
   announce(state.message);
   draw();
@@ -304,6 +389,7 @@ function applyShotScene() {
   if (!scene) return false;
   state.screen = scene.screen;
   if (scene.bestScore !== undefined) state.bestScore = scene.bestScore;
+  if (scene.bestChain !== undefined) state.bestChain = scene.bestChain;
   if (scene.chain) {
     state.chain = [...scene.chain];
     state.used = new Set(scene.chain);
@@ -320,8 +406,18 @@ function applyShotScene() {
     state.message = scene.message || "";
     state.scoreLine = scene.scoreLine || "";
     state.floatText = scene.floatText || "";
+    state.levelUpText = scene.levelUpText || "";
     state.wordsUntilRuleChange = 2;
-    state.hintUsed = false;
+    state.hintStage = 0;
+    state.hintText = "";
+    state.failedAttempts = 0;
+    state.level = levelForCorrectCount(state.correctCount);
+    state.exampleWord = scene.exampleWord || "";
+    state.solutionsCount = solutionsFor(neededLetter(), state.rule, state.used).length;
+    state.lastSaveWord = scene.lastSaveWord || "";
+    if (scene.bestChain !== undefined) state.bestChain = scene.bestChain;
+    state.newBestScore = Boolean(scene.newBestScore);
+    state.newBestChain = Boolean(scene.newBestChain);
   }
   if (scene.screen === "end" && scene.score > state.bestScore) {
     state.bestScore = scene.score;

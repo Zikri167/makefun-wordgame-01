@@ -572,3 +572,148 @@ body {
   .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tagline { font-size: 20px; }
 }
+
+/* v2: levels, combo, tile units, tier progress, records */
+
+.tile-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.stat-level {
+  background: #e7f4f3;
+  border-color: var(--teal);
+}
+
+.stat-level .stat-value {
+  color: var(--teal-deep);
+}
+
+.level-wrap {
+  height: 10px;
+  margin-top: 10px;
+  border-radius: 999px;
+  background: #efe3c8;
+  border: 2px solid var(--line);
+  overflow: hidden;
+}
+
+.level-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--gold);
+  transition: width 200ms ease-out;
+}
+
+.level-text {
+  margin: 4px 2px 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.level-up {
+  margin: 8px auto 2px;
+  display: inline-block;
+  padding: 6px 18px;
+  border-radius: 999px;
+  background: var(--gold);
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  box-shadow: 0 3px 0 #d99a26;
+  animation: tile-pop 260ms ease-out;
+}
+
+.rule-count {
+  margin: 6px 0 0;
+  font-size: 18px;
+  color: var(--ink-soft);
+}
+
+.rule-count strong {
+  color: var(--teal-deep);
+  font-size: 21px;
+}
+
+.record-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: var(--coral);
+  color: #fff;
+  font-size: 17px;
+  font-weight: 900;
+  vertical-align: middle;
+  box-shadow: 0 3px 0 var(--coral-deep);
+}
+
+.tier-progress {
+  max-width: 640px;
+  margin: 10px auto 4px;
+  padding: 12px 20px;
+  text-align: center;
+}
+
+.tier-next {
+  margin: 4px 0 8px;
+  font-size: 20px;
+  color: var(--ink-soft);
+}
+
+.tier-next strong {
+  color: var(--coral-deep);
+}
+
+.tier-wrap {
+  height: 14px;
+  border-radius: 999px;
+  background: #efe3c8;
+  border: 2px solid var(--line);
+  overflow: hidden;
+}
+
+.tier-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--teal), var(--gold));
+}
+
+.longest-line {
+  margin: 10px 0 2px;
+  font-size: 20px;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+.longest-line strong {
+  color: var(--teal-deep);
+}
+
+/* Keep every screen inside a 1280x800 viewport without scrolling. */
+.play-screen .level-wrap { margin-top: 6px; }
+.play-screen .timer-wrap { margin-top: 6px; }
+.play-screen .timer-text { margin: 3px 2px 7px; }
+.play-screen .prompt-card { padding: 10px 26px 6px; }
+.play-screen .chain-strip { margin-top: 10px; }
+
+.end-screen .end-title { font-size: 62px; margin: 2px 0 4px; }
+.end-screen .tier-line { margin: 4px 0; }
+.end-screen .tier-progress { margin: 6px auto 2px; padding: 8px 20px; }
+.end-screen .summary-grid { margin-top: 8px; }
+.end-screen .summary-card { padding: 8px 10px; }
+.end-screen .longest-line { margin: 7px 0 0; }
+.end-screen .end-chain { margin-top: 8px; padding: 10px 18px; }
+.end-screen .best-line { margin: 8px 0 6px; }
+.end-screen .btn-play { margin-top: 2px; }
+
+.start-screen .game-title { font-size: 64px; margin: 2px 0 4px; }
+.start-screen .tagline { margin: 6px auto 10px; }
+.start-screen .howto { padding: 12px 24px; }
+.start-screen .howto-list li { margin: 5px 0; }
+.start-screen .btn-play { margin-top: 10px; }
+.start-screen .best-line { margin: 8px 0 2px; }
