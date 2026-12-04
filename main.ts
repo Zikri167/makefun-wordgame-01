@@ -1,4 +1,4 @@
-// Echo Chain hand-in: copy the static game and screenshots to the output
+// Spellchain hand-in: copy the static game and screenshots to the output
 // directory, then write the make.fun dossier for them.
 
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -31,14 +31,16 @@ function main(): void {
     });
   } catch (error) {
     if (error instanceof DossierError) {
-      console.error(`Echo Chain hand-in rejected: ${error.message}`);
+      console.error(`Spellchain hand-in rejected: ${error.message}`);
       process.exit(1);
     }
     throw error;
   }
 
   writeFileSync(join(outputDir, "dossier.json"), dossier);
-  console.log(`Echo Chain dossier written to ${join(outputDir, "dossier.json")}`);
+  console.log(
+    `Spellchain dossier written to ${join(outputDir, "dossier.json")} (${dossier.length} bytes)`,
+  );
 }
 
 main();
