@@ -1,196 +1,262 @@
-// Echo Chain rendering: start, play, checklist, chain strip, and summary.
+// Rendering for Spellchain: turns game state into DOM.
+//
+// Everything visual is derived from the state object in one pass, so the
+// score, timer, combo, slots and chain can never disagree with each other
+// on screen. Chain tiles render as arrow+tile units: the connector travels
+// with the tile it points to, so a connector never dangles at a line end.
 
-import {
-  WORDS_PER_LEVEL,
-  comboForStreak,
-  describeScore,
-  levelForCorrectCount,
-  nextTierForScore,
-  tierForScore,
-  wordsIntoLevel,
-} from "./scoring.js";
-import { maskedExampleWord } from "./rules.js";
+import { comboMultiplier, HINT_COSTS, nextMultiplier, titleForScore } from "./scoring.js";
+import { SPELL_FLAVOR } from "./spells.js";
 
-function escapeHtml(text) {
-  return String(text)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+function el(id) {
+  return document.getElementById(id);
 }
 
-// Each tile carries its own arrow, so a wrapped row never leaves an
-// arrow dangling at the end of a line.
-export function wordTiles(words, highlightLast) {
-  return words
-    .map((word, index) => {
-      const isLast = highlightLast && index === words.length - 1;
-      const arrow = index < words.length - 1
-        ? '<span class="tile-arrow" aria-hidden="true">→</span>'
-        : "";
-      return `<span class="tile-unit"><span class="tile${isLast ? " tile-current" : ""}">${escapeHtml(word)}</span>${arrow}</span>`;
-    })
-    .join("");
+export function collectElements() {
+  return {
+    screens: {
+      title: el("screen-title"),
+      play: el("screen-play"),
+      cast: el("screen-cast"),
+      end: el("screen-end"),
+    },
+    bestLine: el("best-line"),
+    spellLabel: el("spell-label"),
+    hearts: el("hearts"),
+    score: el("score"),
+    combo: el("combo"),
+    slots: el("slots"),
+    promptWord: el("prompt-word"),
+    landingChip: el("landing-chip"),
+    input: el("word-input"),
+    checklist: el("checklist"),
+    scoreLine: el("score-line"),
+    message: el("message"),
+    hintText: el("hint-text"),
+    hintButton: el("hint-button"),
+    timerBar: el("timer-bar"),
+    timerText: el("timer-text"),
+    chain: el("chain"),
+    castSpell: el("cast-spell"),
+    castBonus: el("cast-bonus"),
+    castStats: el("cast-stats"),
+    endTitle: el("end-title"),
+    endSpells: el("end-spells"),
+    endStats: el("end-stats"),
+    endChain: el("end-chain"),
+    endBest: el("end-best"),
+  };
 }
 
-export function promptHtml(promptWord) {
-  const word = String(promptWord || "");
-  if (!word) return "";
-  const head = escapeHtml(word.slice(0, -1));
-  const tail = escapeHtml(word.slice(-1));
-  return `${head}<span class="prompt-tail">${tail}</span>`;
-}
-
-export function heartsHtml(hearts) {
-  let out = "";
-  for (let i = 0; i < 3; i += 1) {
-    out += `<span class="heart${i < hearts ? " heart-on" : " heart-off"}" aria-hidden="true">♥</span>`;
+export function showScreen(els, name) {
+  for (const [key, node] of Object.entries(els.screens)) {
+    node.hidden = key !== name;
   }
-  return `<span class="hearts" role="img" aria-label="${hearts} hearts left">${out}</span>`;
 }
 
-export function checklistHtml(checks, hasInput = true) {
-  const items = checks
-    .map((check) => {
-      if (!hasInput) {
-        return `<li class="check check-idle"><span class="check-mark" aria-hidden="true">–</span><span>${escapeHtml(check.label)}</span></li>`;
-      }
-      const mark = check.ok ? "✓" : "✗";
-      const cls = check.ok ? "check-ok" : "check-no";
-      return `<li class="check ${cls}"><span class="check-mark" aria-hidden="true">${mark}</span><span>${escapeHtml(check.label)}</span></li>`;
-    })
-    .join("");
-  return `<ul class="checklist">${items}</ul>`;
+function heartsText(hearts) {
+  return "♥".repeat(Math.max(0, hearts)) + "♡".repeat(Math.max(0, 3 - hearts));
 }
 
-export function renderStart(root, state) {
-  root.innerHTML = `
-    <section class="screen start-screen">
-      <p class="eyebrow">A last-letter word chain with a twist</p>
-      <h1 class="game-title">Echo Chain</h1>
-      <p class="tagline">Each new word starts with the last letter of the word before it — and must also obey the rule card on the table.</p>
-      <div class="howto panel">
-        <h2>How to Play</h2>
-        <ol class="howto-list">
-          <li><strong>Read the prompt.</strong> Its last letter is highlighted.</li>
-          <li><strong>Type a new word</strong> starting with that letter, from the 7,131-word dictionary, not used yet.</li>
-          <li><strong>Obey the rule card.</strong> It changes every 3 correct words. The live checklist checks you as you type.</li>
-          <li><strong>Level up every 8 words.</strong> The timer shrinks, harder cards appear, and you regain a heart. Streaks build a combo multiplier up to x4.</li>
-          <li><strong>Beat the timer.</strong> Timeouts and skips cost a heart. You have 3 hearts.</li>
-        </ol>
-        <div class="mini-chain" aria-label="Example chain">${wordTiles(["apple", "elephant", "tiger"], false)}</div>
-        <p class="mini-note">apple ends in E, so elephant follows; elephant ends in T, so tiger is next.</p>
-      </div>
-      <button type="button" class="btn btn-play" data-action="play">Play</button>
-      <p class="best-line">Best score: <strong>${state.bestScore}</strong> · Longest chain: <strong>${state.bestChain} words</strong></p>
-    </section>`;
+function renderSlots(els, state) {
+  els.slots.replaceChildren();
+  state.slots.forEach((slot, i) => {
+    const tile = document.createElement("span");
+    const castAll = state.phase === "cast" || state.phase === "victory";
+    const status = castAll ? "gold" : slot.status;
+    tile.className = `slot slot-${status}`;
+    tile.textContent = status === "dark" ? "·" : slot.letter.toUpperCase();
+    tile.setAttribute("aria-label",
+      status === "dark" ? `slot ${i + 1}, hidden`
+        : status === "glow" ? `slot ${i + 1}, steer onto ${slot.letter.toUpperCase()}`
+          : `slot ${i + 1}, ${slot.letter.toUpperCase()}`);
+    els.slots.append(tile);
+  });
 }
 
-export function renderPlay(root, state, checks) {
-  const timerPct = state.timerTotal > 0 ? Math.max(0, Math.min(100, (state.timeLeft / state.timerTotal) * 100)) : 0;
-  const timerClass = timerPct <= 25 ? "timer-low" : timerPct <= 55 ? "timer-mid" : "timer-ok";
-  const needed = state.prompt ? state.prompt.slice(-1).toUpperCase() : "?";
-  const level = levelForCorrectCount(state.correctCount);
-  const intoLevel = wordsIntoLevel(state.correctCount);
-  const levelPct = Math.round((intoLevel / WORDS_PER_LEVEL) * 100);
-  const combo = comboForStreak(state.streak);
-  const hintLabel = state.hintStage === 0 ? "Hint −15" : state.hintStage === 1 ? "Reveal −40" : "Hint used";
-  root.innerHTML = `
-    <section class="screen play-screen">
-      <header class="topbar">
-        <div class="stat"><span class="stat-label">Score</span><span class="stat-value" id="scoreValue">${state.score}</span></div>
-        <div class="stat stat-level"><span class="stat-label">Level</span><span class="stat-value">${level}</span></div>
-        <div class="stat${combo > 1 ? " stat-hot" : ""}"><span class="stat-label">${combo > 1 ? "Combo" : "Streak"}</span><span class="stat-value">${combo > 1 ? `x${combo}` : `×${state.streak}`}</span></div>
-        <div class="stat stat-hearts"><span class="stat-label">Hearts</span>${heartsHtml(state.hearts)}</div>
-        <button type="button" class="btn btn-small" data-action="mute" aria-label="Toggle sound">${state.muted ? "Sound: Off" : "Sound: On"}</button>
-      </header>
-      <div class="level-wrap" aria-hidden="true"><div class="level-bar" style="width:${levelPct}%"></div></div>
-      <p class="level-text">Level ${level} · ${intoLevel}/${WORDS_PER_LEVEL} words to Level ${level + 1}${state.streak >= 3 ? ` · streak ×${state.streak}` : ""}</p>
-      <div class="timer-wrap" aria-hidden="true"><div class="timer-bar ${timerClass}" id="timerBar" style="width:${timerPct}%"></div></div>
-      <p class="timer-text"><span id="timerText">${state.timeLeft.toFixed(1)}</span>s left · next word starts with <strong>${needed}</strong></p>
-      <div class="play-grid">
-        <div class="prompt-card panel">
-          <p class="card-label">Prompt word</p>
-          <p class="prompt-word">${promptHtml(state.prompt)}</p>
-          <p class="prompt-hint">Your word must start with <strong class="needed-letter">${needed}</strong></p>
-          <div class="input-row${state.shaking ? " shake" : ""}">
-            <label class="sr-only" for="wordInput">Your next word</label>
-            <input id="wordInput" class="word-input" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Type a word starting with ${needed}…" value="${escapeHtml(state.input)}" />
-          </div>
-          <div class="button-row">
-            <button type="button" class="btn btn-submit" data-action="submit">Submit</button>
-            <button type="button" class="btn btn-hint" data-action="hint" ${state.hintStage >= 2 ? "disabled" : ""}>${hintLabel}</button>
-            <button type="button" class="btn btn-skip" data-action="skip">Skip ♥</button>
-          </div>
-          ${state.levelUpText ? `<p class="level-up">${escapeHtml(state.levelUpText)}</p>` : ""}
-          <p class="message" role="status">${escapeHtml(state.message)}</p>
-          ${state.scoreLine ? `<p class="score-line">${escapeHtml(state.scoreLine)}</p>` : ""}
-          ${state.floatText ? `<p class="float-score">${escapeHtml(state.floatText)}</p>` : ""}
-        </div>
-        <aside class="side-column">
-          <div class="rule-card panel">
-            <p class="card-label">Rule card · Level ${level} deck</p>
-            <h2 class="rule-name">${escapeHtml(state.rule.name)}</h2>
-            <p class="rule-desc">${escapeHtml(state.rule.description)}</p>
-            <p class="rule-example">One answer looks like: <strong>${escapeHtml(state.exampleWord ? maskedExampleWord(state.exampleWord) : state.rule.example)}</strong></p>
-            <p class="rule-count">About <strong>${state.solutionsCount}</strong> dictionary words fit right now</p>
-            <p class="rule-next">New card in ${state.wordsUntilRuleChange} correct word${state.wordsUntilRuleChange === 1 ? "" : "s"}</p>
-          </div>
-          <div class="check-panel panel">
-            <p class="card-label">Live checklist</p>
-            ${checklistHtml(checks, state.input.trim().length > 0)}
-          </div>
-        </aside>
-      </div>
-      <div class="chain-strip panel">
-        <p class="card-label">Your chain (${state.chain.length} words)</p>
-        <div class="chain-tiles">${wordTiles(state.chain, true)}</div>
-      </div>
-    </section>`;
+function renderPrompt(els, state) {
+  const word = state.promptWord || "";
+  els.promptWord.replaceChildren();
+  if (!word) return;
+  const head = document.createElement("span");
+  head.textContent = word.slice(0, -1);
+  const tail = document.createElement("span");
+  tail.className = "prompt-tail";
+  tail.textContent = word[word.length - 1];
+  els.promptWord.append(head, tail);
 }
 
-export function renderEnd(root, state) {
-  const longest = state.chain.reduce((best, word) => (word.length > best.length ? word : best), "");
-  const tier = tierForScore(state.score);
-  const nextTier = nextTierForScore(state.score);
-  const level = levelForCorrectCount(state.correctCount);
-  const records = [
-    state.newBestScore ? "New best score!" : "",
-    state.newBestChain ? "Longest chain yet!" : "",
-  ].filter(Boolean).join(" ");
-  root.innerHTML = `
-    <section class="screen end-screen">
-      <p class="eyebrow">The echo fades…</p>
-      <h1 class="end-title">Game Over</h1>
-      <p class="tier-line">Your title: <strong class="tier-name">${escapeHtml(tier)}</strong>${records ? ` <span class="record-badge">${escapeHtml(records)}</span>` : ""}</p>
-      ${nextTier ? `<div class="tier-progress panel"><p class="tier-next">Next title: <strong>${escapeHtml(nextTier.name)}</strong> — ${nextTier.needed} points away</p><div class="tier-wrap" aria-hidden="true"><div class="tier-bar" style="width:${Math.round(nextTier.progress * 100)}%"></div></div></div>` : `<p class="tier-next">You hold the highest title in the game.</p>`}
-      <div class="summary-grid">
-        <div class="summary-card panel"><span class="stat-label">Final score</span><span class="summary-value">${state.score}</span></div>
-        <div class="summary-card panel"><span class="stat-label">Words chained</span><span class="summary-value">${Math.max(0, state.chain.length - 1)}</span></div>
-        <div class="summary-card panel"><span class="stat-label">Level reached</span><span class="summary-value">${level}</span></div>
-        <div class="summary-card panel"><span class="stat-label">Best streak</span><span class="summary-value">×${state.bestStreak}</span></div>
-      </div>
-      <p class="longest-line">Longest word: <strong>${escapeHtml(longest || "—")}</strong>${state.lastSaveWord ? ` · One word that would have saved you: <strong>${escapeHtml(state.lastSaveWord)}</strong>` : ""}</p>
-      <div class="chain-strip panel end-chain">
-        <p class="card-label">Your full chain</p>
-        <div class="chain-tiles">${wordTiles(state.chain, false)}</div>
-      </div>
-      <p class="best-line">Best score: <strong>${state.bestScore}</strong> · Longest chain: <strong>${state.bestChain} words</strong></p>
-      <button type="button" class="btn btn-play" data-action="play">Play Again</button>
-    </section>`;
-}
-
-export function updateTimerDom(state) {
-  const bar = document.getElementById("timerBar");
-  const text = document.getElementById("timerText");
-  if (bar) {
-    const pct = state.timerTotal > 0 ? Math.max(0, Math.min(100, (state.timeLeft / state.timerTotal) * 100)) : 0;
-    bar.style.width = `${pct}%`;
-    bar.className = `timer-bar ${pct <= 25 ? "timer-low" : pct <= 55 ? "timer-mid" : "timer-ok"}`;
+function tileFor(entry, isLast) {
+  const unit = document.createElement("span");
+  unit.className = "chain-unit";
+  if (!isLast) {
+    const arrow = document.createElement("span");
+    arrow.className = "chain-arrow";
+    arrow.textContent = "→";
+    arrow.setAttribute("aria-hidden", "true");
+    unit.append(arrow);
   }
-  if (text) text.textContent = state.timeLeft.toFixed(1);
+  const tile = document.createElement("span");
+  tile.className = `chain-tile kind-${entry.kind}`;
+  const head = document.createElement("span");
+  head.textContent = entry.word.slice(0, -1);
+  const tail = document.createElement("span");
+  tail.className = "tile-tail";
+  tail.textContent = entry.word[entry.word.length - 1];
+  tile.append(head, tail);
+  tile.title = {
+    seed: "seed word", steer: "steering hit", drift: "drift",
+    wild: "wild echo", assist: "played by the spellbook", rescue: "rescue seed",
+  }[entry.kind] || entry.kind;
+  unit.append(tile);
+  return unit;
 }
 
-export function scoreLineFor(breakdown) {
-  return describeScore(breakdown);
+function renderChainInto(node, chain) {
+  node.replaceChildren();
+  chain.forEach((entry, i) => node.append(tileFor(entry, i === 0)));
+}
+
+function awardText(award) {
+  if (!award) return "";
+  const label = { steer: "STEER", wild: "WILD ECHO", drift: "DRIFT" }[award.kind];
+  const multPart = award.mult > 1 ? ` ×${award.mult} combo` : "";
+  return `"${award.word}" ${label} · base ${award.base}${multPart} + ${award.time} time = ${award.total}`;
+}
+
+export function renderPlay(els, state, info) {
+  const lit = state.slots.filter((s) => s.status === "filled" || s.status === "gold" || s.status === "silver").length;
+  const flavor = SPELL_FLAVOR[state.spell] ? `, ${SPELL_FLAVOR[state.spell]}` : "";
+  els.spellLabel.textContent = `Spell ${state.spellIndex + 1} of 3 · ${state.spell.toUpperCase()}${flavor} · ${lit} of ${state.slots.length} slots lit`;
+  els.hearts.textContent = heartsText(state.hearts);
+  els.hearts.setAttribute("aria-label", `${state.hearts} of 3 hearts`);
+  els.score.textContent = String(state.score);
+  const mult = comboMultiplier(state.combo);
+  const next = nextMultiplier(state.combo);
+  els.combo.textContent = state.combo > 0
+    ? `Combo ×${mult} (${state.combo} in a row${next ? `, one more steer → ×${next}` : ""})`
+    : "Combo — steer to start one";
+  els.combo.classList.toggle("combo-hot", state.combo >= 2);
+
+  renderSlots(els, state);
+  renderPrompt(els, state);
+  renderChainInto(els.chain, state.chain);
+
+  const target = info.target.toUpperCase();
+  if (info.word.length === 0) {
+    els.landingChip.textContent = state.wildActive
+      ? `Wild echo: no word can steer to ${target} — any landing fills this slot in silver.`
+      : `Steer onto ${target}: end your word with ${target} to ignite the slot.`;
+    els.landingChip.className = `landing-chip ${state.wildActive ? "chip-wild" : "chip-idle"}`;
+  } else if (info.steers) {
+    els.landingChip.textContent = `Landing: ${info.landing.toUpperCase()} — ignites the slot!`;
+    els.landingChip.className = "landing-chip chip-steer";
+  } else if (state.wildActive) {
+    els.landingChip.textContent = `Landing: ${info.landing.toUpperCase()} — wild echo fills the slot in silver.`;
+    els.landingChip.className = "landing-chip chip-wild";
+  } else {
+    els.landingChip.textContent = `Landing: ${info.landing.toUpperCase()} — drifts, the ${target} slot stays dark.`;
+    els.landingChip.className = "landing-chip chip-drift";
+  }
+
+  const rows = [
+    { ok: info.startsOk, text: `Starts with ${state.currentLetter.toUpperCase()}` },
+    { ok: info.dictOk, text: "In the spellbook dictionary" },
+    {
+      ok: info.steers || state.wildActive,
+      text: info.steers
+        ? `Lands on ${target} — ignites the slot`
+        : state.wildActive
+          ? "Wild echo — fills the slot in silver"
+          : `Lands on ${target} to ignite (drift otherwise)`,
+    },
+    { ok: info.freshOk, text: "Fresh — not used yet" },
+  ];
+  els.checklist.replaceChildren();
+  for (const row of rows) {
+    const li = document.createElement("li");
+    li.className = row.ok ? "check-ok" : "check-no";
+    li.textContent = `${row.ok ? "✓" : "○"} ${row.text}`;
+    els.checklist.append(li);
+  }
+
+  els.scoreLine.textContent = awardText(state.lastAward);
+  els.message.textContent = state.message || "";
+  els.hintText.textContent = state.hintText || "";
+  els.hintButton.textContent = state.hintStage === 0
+    ? `Hint: opening letters (−${HINT_COSTS.opening})`
+    : state.hintStage === 1
+      ? `Hint: full word (−${HINT_COSTS.full})`
+      : "Hint used";
+  els.hintButton.disabled = state.hintStage >= 2;
+
+  renderTimer(els, state);
+}
+
+export function renderTimer(els, state) {
+  const frac = state.timerTotal > 0 ? Math.max(0, Math.min(1, state.timerLeft / state.timerTotal)) : 0;
+  els.timerBar.style.width = `${Math.round(frac * 100)}%`;
+  els.timerBar.classList.toggle("timer-low", state.timerLeft <= 8);
+  els.timerText.textContent = `${Math.ceil(state.timerLeft)}s`;
+}
+
+export function renderCast(els, state) {
+  const cast = state.lastCast;
+  if (!cast) return;
+  els.castSpell.replaceChildren();
+  for (const letter of cast.spell) {
+    const tile = document.createElement("span");
+    tile.className = "slot slot-gold slot-big";
+    tile.textContent = letter.toUpperCase();
+    els.castSpell.append(tile);
+  }
+  els.castBonus.textContent = cast.heartRefilled
+    ? `+${cast.bonus} points · a heart refills`
+    : `+${cast.bonus} points · hearts already full, refill becomes bonus`;
+  const mult = comboMultiplier(state.combo);
+  els.castStats.textContent =
+    `Score ${state.score} · combo ×${mult} (${state.combo} in a row) · spell ${state.spellsCast.length} of 3 cast · ${heartsText(state.hearts)}`;
+}
+
+export function renderEnd(els, state, best) {
+  const won = state.phase === "victory";
+  els.endTitle.textContent = won ? "All three spells cast!" : "The spellbook closes";
+  els.endSpells.replaceChildren();
+  const spellLine = document.createElement("p");
+  spellLine.className = "end-spell-line";
+  spellLine.textContent = state.spellsCast.length > 0
+    ? `Spells cast: ${state.spellsCast.map((s) => s.toUpperCase()).join(" · ")}`
+    : "No spell was completed this run.";
+  els.endSpells.append(spellLine);
+
+  const stats = [
+    ["Score", String(state.score)],
+    ["Best combo", `×${comboMultiplier(state.bestCombo)} (${state.bestCombo} steering hits in a row)`],
+    ["Longest word", state.longestWord || "—"],
+    ["Words played", String(state.wordsPlayed)],
+  ];
+  if (won) stats.push(["Title earned", titleForScore(state.score)]);
+  els.endStats.replaceChildren();
+  for (const [label, value] of stats) {
+    const row = document.createElement("div");
+    row.className = "stat-row";
+    const dt = document.createElement("span");
+    dt.className = "stat-label";
+    dt.textContent = label;
+    const dd = document.createElement("span");
+    dd.className = "stat-value";
+    dd.textContent = value;
+    row.append(dt, dd);
+    els.endStats.append(row);
+  }
+  renderChainInto(els.endChain, state.chain);
+  els.endBest.textContent = best
+    ? `Best score ${best.score} · longest chain ${best.chain} words`
+    : "";
+}
+
+export function renderBest(els, best) {
+  els.bestLine.textContent = best
+    ? `Best score ${best.score} · longest chain ${best.chain} words`
+    : "No finished run yet — your best score will live here.";
 }

@@ -1,454 +1,258 @@
-// Echo Chain main: game state, screen flow, timer, and sound.
+// Spellchain bootstrap: wires state, rendering, input, timer and sound.
+//
+// A run flows title -> play -> cast celebration -> play ... -> victory or
+// game over. The timer ticks here and calls into the state engine when it
+// expires. Best score and longest chain persist in localStorage.
+//
+// Screenshot mode (?shots=1) freezes the timer and exposes a small driver
+// API on window.__sc so the four dossier scenes can be staged from real
+// game states. Normal play never touches it.
 
-import { countStartingWith, isDictionaryWord, pickStartWord, suggestWords } from "./dictionary.js";
+import { legalWords, steeringWords } from "./matrix.js";
 import {
-  checkWord,
-  findExampleWord,
-  findRandomExampleWord,
-  isRuleSolvable,
-  pickRuleForLevel,
-  ruleById,
-  solutionsFor,
-} from "./rules.js";
-import { levelForCorrectCount, scoreWord, timerForCorrectCount } from "./scoring.js";
-import { checklistHtml, renderEnd, renderPlay, renderStart, scoreLineFor, updateTimerDom } from "./render.js";
-import { bindGameInput, focusWordInput } from "./input.js";
-import { readShotName, sceneForShot, seededRandom } from "./shots.js";
+  applyHint, applySkip, applyTimeout, continueAfterCast, createRun,
+  evaluateInput, submitWord,
+} from "./state.js";
+import {
+  collectElements, renderBest, renderCast, renderEnd, renderPlay,
+  renderTimer, showScreen,
+} from "./render.js";
+import { bindInput, clearInput, focusInput, shakeInput } from "./input.js";
+import {
+  playCast, playClick, playDrift, playError, playGameOver, playSteer,
+  playTick, playVictory, playWild, setSoundEnabled, soundEnabled,
+} from "./sound.js";
 
-const root = document.getElementById("game");
-const liveRegion = document.getElementById("liveRegion");
-const shotName = readShotName(window.location.search);
-const random = shotName ? seededRandom(`echo-${shotName}`) : Math.random;
+const params = new URLSearchParams(location.search);
+const SHOTS = params.has("shots");
+if (SHOTS) document.body.classList.add("shots-mode");
 
-const state = {
-  screen: "start",
-  prompt: "",
-  chain: [],
-  used: new Set(),
-  rule: ruleById("any"),
-  wordsUntilRuleChange: 3,
-  input: "",
-  score: 0,
-  streak: 0,
-  bestStreak: 0,
-  hearts: 3,
-  correctCount: 0,
-  level: 1,
-  timeLeft: 15,
-  timerTotal: 15,
-  hintStage: 0,
-  hintText: "",
-  failedAttempts: 0,
-  exampleWord: "",
-  solutionsCount: 0,
-  lastSaveWord: "",
-  levelUpText: "",
-  message: "",
-  scoreLine: "",
-  floatText: "",
-  shaking: false,
-  muted: false,
-  bestScore: Number(window.localStorage.getItem("echoChainBest") || 0),
-  bestChain: Number(window.localStorage.getItem("echoChainBestChain") || 0),
-  newBestScore: false,
-  newBestChain: false,
-  timerId: null,
-  lastTick: 0,
-  staged: Boolean(shotName),
-};
+const els = collectElements();
+let state = null;
+let castTimer = null;
 
-let audioContext = null;
+const BEST_KEY = "spellchain-best";
+const SOUND_KEY = "spellchain-sound";
 
-function announce(text) {
-  if (liveRegion) liveRegion.textContent = text;
-}
-
-function playTone(kind) {
-  if (state.muted) return;
+function loadBest() {
   try {
-    if (!audioContext) {
-      const AudioCtor = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtor) return;
-      audioContext = new AudioCtor();
-    }
-    const notes = {
-      correct: [660, 880],
-      wrong: [220, 180],
-      click: [520],
-      over: [392, 330, 262],
-      tick: [740],
-    }[kind] || [440];
-    notes.forEach((frequency, index) => {
-      const oscillator = audioContext.createOscillator();
-      const gain = audioContext.createGain();
-      oscillator.frequency.value = frequency;
-      oscillator.type = "sine";
-      gain.gain.value = 0.06;
-      oscillator.connect(gain);
-      gain.connect(audioContext.destination);
-      const startAt = audioContext.currentTime + index * 0.09;
-      oscillator.start(startAt);
-      oscillator.stop(startAt + 0.12);
-    });
+    const raw = localStorage.getItem(BEST_KEY);
+    return raw ? JSON.parse(raw) : null;
   } catch {
-    // Sound is a garnish; a blocked audio context must never stop the game.
+    return null;
   }
 }
 
-function currentChecks() {
-  return checkWord(state.input, state.prompt, state.rule, state.used, isDictionaryWord).checks;
+function saveBest() {
+  if (!state) return;
+  const best = loadBest() || { score: 0, chain: 0 };
+  best.score = Math.max(best.score, state.score);
+  best.chain = Math.max(best.chain, state.chain.length);
+  try {
+    localStorage.setItem(BEST_KEY, JSON.stringify(best));
+  } catch {
+    // Storage may be unavailable; the run still counts on screen.
+  }
+  return best;
 }
 
-function draw() {
-  if (state.screen === "start") {
-    renderStart(root, state);
-  } else if (state.screen === "end") {
-    renderEnd(root, state);
+function refresh() {
+  if (!state) return;
+  const info = evaluateInput(state, els.input.value);
+  renderPlay(els, state, info);
+}
+
+function showPhase() {
+  if (!state) return;
+  if (state.phase === "play") {
+    showScreen(els, "play");
+    refresh();
+    focusInput(els);
+  } else if (state.phase === "cast") {
+    showScreen(els, "cast");
+    renderCast(els, state);
+    if (!SHOTS) {
+      clearTimeout(castTimer);
+      castTimer = setTimeout(advanceCast, 3000);
+    }
   } else {
-    renderPlay(root, state, currentChecks());
-    if (!state.staged) focusWordInput();
-    else {
-      const input = document.getElementById("wordInput");
-      if (input) input.blur();
-    }
+    showScreen(els, "end");
+    const best = saveBest();
+    renderEnd(els, state, best);
+    renderBest(els, best);
   }
 }
 
-function stopTimer() {
-  if (state.timerId !== null) {
-    window.clearInterval(state.timerId);
-    state.timerId = null;
-  }
+function advanceCast() {
+  if (!state || state.phase !== "cast") return;
+  continueAfterCast(state);
+  clearInput(els);
+  showPhase();
 }
 
-function startTimer() {
-  stopTimer();
-  if (state.staged) return;
-  state.lastTick = performance.now();
-  state.timerId = window.setInterval(() => {
-    const now = performance.now();
-    const elapsed = (now - state.lastTick) / 1000;
-    state.lastTick = now;
-    state.timeLeft = Math.max(0, state.timeLeft - elapsed);
-    updateTimerDom(state);
-    if (state.timeLeft <= 0) {
-      handleTimeout();
-    }
-  }, 100);
+function startRun(seed) {
+  clearTimeout(castTimer);
+  state = createRun(seed);
+  clearInput(els);
+  showPhase();
 }
 
-function resetTimer() {
-  state.timerTotal = timerForCorrectCount(state.correctCount);
-  state.timeLeft = state.timerTotal;
-  state.hintStage = 0;
-  state.hintText = "";
-  state.failedAttempts = 0;
-  startTimer();
-}
-
-function neededLetter() {
-  return state.prompt ? state.prompt.slice(-1).toLowerCase() : "a";
-}
-
-// Keep the rule card honest: how many words fit right now, and the masked
-// shape of one real answer for the current letter.
-function refreshExample() {
-  const solutions = solutionsFor(neededLetter(), state.rule, state.used);
-  state.solutionsCount = solutions.length;
-  state.exampleWord = solutions.length > 0
-    ? solutions[Math.floor(random() * solutions.length) % solutions.length]
-    : "";
-}
-
-function chooseRuleForPrompt() {
-  state.level = levelForCorrectCount(state.correctCount);
-  state.rule = pickRuleForLevel(neededLetter(), state.used, random(), state.level);
-  state.wordsUntilRuleChange = 3;
-  refreshExample();
-}
-
-function freshPromptWord() {
-  for (let attempt = 0; attempt < 24; attempt += 1) {
-    const word = pickStartWord(random());
-    if (!state.used.has(word)) return word;
-  }
-  return pickStartWord(random());
-}
-
-function startGame() {
-  playTone("click");
-  state.screen = "play";
-  state.prompt = freshPromptWord();
-  state.chain = [state.prompt];
-  state.used = new Set([state.prompt]);
-  state.input = "";
-  state.score = 0;
-  state.streak = 0;
-  state.bestStreak = 0;
-  state.hearts = 3;
-  state.correctCount = 0;
-  state.level = 1;
-  state.lastSaveWord = "";
-  state.levelUpText = "";
-  state.newBestScore = false;
-  state.newBestChain = false;
-  state.message = "Type a word that starts with the highlighted letter.";
-  state.scoreLine = "";
-  state.floatText = "";
-  state.shaking = false;
-  chooseRuleForPrompt();
-  resetTimer();
-  announce(`Game started. Prompt word ${state.prompt}.`);
-  draw();
-}
-
-function endGame() {
-  stopTimer();
-  state.screen = "end";
-  state.streak = 0;
-  state.newBestScore = state.score > state.bestScore;
-  if (state.newBestScore) {
-    state.bestScore = state.score;
-    window.localStorage.setItem("echoChainBest", String(state.bestScore));
-  }
-  const chained = Math.max(0, state.chain.length - 1);
-  state.newBestChain = chained > state.bestChain;
-  if (state.newBestChain) {
-    state.bestChain = chained;
-    window.localStorage.setItem("echoChainBestChain", String(state.bestChain));
-  }
-  playTone("over");
-  announce(`Game over. Final score ${state.score}.`);
-  draw();
-}
-
-function loseHeart(reason, exampleWord) {
-  state.hearts -= 1;
-  state.streak = 0;
-  state.input = "";
-  state.floatText = "";
-  state.levelUpText = "";
-  if (exampleWord) state.lastSaveWord = exampleWord;
-  if (state.hearts <= 0) {
-    state.message = reason;
-    endGame();
+function handleSubmit() {
+  if (!state || state.phase !== "play") return;
+  const result = submitWord(state, els.input.value);
+  if (!result.ok) {
+    playError();
+    shakeInput(els);
+    refresh();
     return;
   }
-  const nextPrompt = freshPromptWord();
-  state.prompt = nextPrompt;
-  state.chain.push(nextPrompt);
-  state.used.add(nextPrompt);
-  chooseRuleForPrompt();
-  state.message = exampleWord
-    ? `${reason} One word that worked: ${exampleWord}. New prompt: ${nextPrompt}.`
-    : `${reason} New prompt: ${nextPrompt}.`;
-  state.scoreLine = "";
-  resetTimer();
-  announce(state.message);
-  draw();
+  clearInput(els);
+  if (result.kind === "steer") playSteer(state.combo);
+  else if (result.kind === "wild") playWild();
+  else playDrift();
+  if (result.cast) {
+    if (state.phase === "victory") playVictory();
+    else playCast();
+  }
+  showPhase();
+}
+
+function handleHint() {
+  if (!state || state.phase !== "play") return;
+  const result = applyHint(state);
+  if (result.ok) {
+    playClick();
+    if (result.stage === 2) {
+      els.input.value = result.word;
+    }
+  }
+  refresh();
+  focusInput(els);
+}
+
+function handleSkip() {
+  if (!state || state.phase !== "play") return;
+  const result = applySkip(state);
+  if (result.ok) {
+    playDrift();
+    clearInput(els);
+    if (state.phase === "gameover") playGameOver();
+    if (result.cast && state.phase === "cast") playCast();
+    showPhase();
+  }
 }
 
 function handleTimeout() {
-  if (state.screen !== "play") return;
-  const example = findExampleWord(neededLetter(), state.rule, state.used);
-  playTone("wrong");
-  loseHeart("Time ran out. You lose a heart.", example);
+  const result = applyTimeout(state);
+  if (!result.ok) return;
+  playError();
+  clearInput(els);
+  if (result.gameOver) playGameOver();
+  showPhase();
 }
 
-function firstFailedCheck(checks) {
-  return checks.find((check) => !check.ok) || null;
+function toggleSound() {
+  setSoundEnabled(!soundEnabled());
+  try {
+    localStorage.setItem(SOUND_KEY, soundEnabled() ? "on" : "off");
+  } catch {
+    // ignore storage failures
+  }
+  document.getElementById("sound-button").textContent = soundEnabled() ? "Sound: on" : "Sound: off";
+  if (soundEnabled()) playClick();
 }
 
-function failureMessage(check, clean) {
-  if (!clean) return "Type a word first, then press Submit.";
-  if (check.id === "start") return `That word must start with ${neededLetter().toUpperCase()}.`;
-  if (check.id === "dictionary") {
-    // Forgiving dictionary: a near-miss spelling gets a helpful nudge.
-    const suggestion = suggestWords(clean).find(
-      (word) => word[0] === neededLetter() && state.rule.test(word) && !state.used.has(word),
-    );
-    if (suggestion) return `Close! Did you mean "${suggestion}"?`;
-    return "That word is not in the built-in dictionary.";
-  }
-  if (check.id === "rule") return `That word breaks the rule card: ${state.rule.name}.`;
-  if (check.id === "fresh") return "That word was already used in this chain.";
-  return "That word does not fit yet. Check the checklist.";
-}
-
-function submitWord() {
-  if (state.screen !== "play") return;
-  const result = checkWord(state.input, state.prompt, state.rule, state.used, isDictionaryWord);
-  if (!result.allOk) {
-    const failed = firstFailedCheck(result.checks);
-    state.failedAttempts += 1;
-    state.message = failureMessage(failed, result.clean);
-    if (state.failedAttempts >= 2 && state.exampleWord) {
-      state.message += ` Psst: ${state.solutionsCount} words fit — one starts with ${state.exampleWord.slice(0, 2).toUpperCase()}…`;
-    }
-    state.scoreLine = "";
-    state.floatText = "";
-    state.levelUpText = "";
-    state.shaking = true;
-    playTone("wrong");
-    announce(state.message);
-    draw();
-    window.setTimeout(() => {
-      state.shaking = false;
-      const row = document.querySelector(".input-row");
-      if (row) row.classList.remove("shake");
-    }, 450);
-    return;
-  }
-
-  const word = result.clean;
-  const levelBefore = levelForCorrectCount(state.correctCount);
-  const nextStreak = state.streak + 1;
-  const breakdown = scoreWord(word, state.timeLeft, nextStreak);
-  state.score += breakdown.total;
-  state.streak = nextStreak;
-  state.bestStreak = Math.max(state.bestStreak, state.streak);
-  state.correctCount += 1;
-  state.chain.push(word);
-  state.used.add(word);
-  state.prompt = word;
-  state.input = "";
-  state.message = `Yes! ${word} joins the chain.`;
-  state.scoreLine = scoreLineFor(breakdown);
-  state.floatText = `+${breakdown.total}`;
-  state.levelUpText = "";
-  state.shaking = false;
-  playTone("correct");
-
-  const levelAfter = levelForCorrectCount(state.correctCount);
-  if (levelAfter > levelBefore) {
-    if (state.hearts < 3) {
-      state.hearts += 1;
-      state.levelUpText = `LEVEL ${levelAfter}! +1 heart`;
-    } else {
-      state.score += 100;
-      state.levelUpText = `LEVEL ${levelAfter}! Hearts full: +100 points`;
-    }
-    playTone("click");
-  }
-
-  state.wordsUntilRuleChange -= 1;
-  if (state.wordsUntilRuleChange <= 0) {
-    chooseRuleForPrompt();
-    state.message = `Yes! ${word} joins the chain. A new rule card is on the table.`;
-  } else if (!isRuleSolvable(neededLetter(), state.rule, state.used)) {
-    // The new prompt letter may leave the current card with too few answers.
-    chooseRuleForPrompt();
-    state.message = `Yes! ${word} joins the chain. The rule card changed to keep the chain solvable.`;
-  } else {
-    refreshExample();
-  }
-
-  const starts = countStartingWith(neededLetter());
-  if (starts < 80) {
-    state.message += ` Tough letter: only ${starts} dictionary words start with ${neededLetter().toUpperCase()}.`;
-  }
-  resetTimer();
-  announce(state.message);
-  draw();
-}
-
-// Two-stage hints: first the shape of an answer, then the answer itself.
-function useHint() {
-  if (state.screen !== "play" || state.hintStage >= 2) return;
-  const example = findRandomExampleWord(neededLetter(), state.rule, state.used, random());
-  if (!example) {
-    state.message = "No hint is available for this prompt.";
-    draw();
-    return;
-  }
-  if (state.hintStage === 0) {
-    state.hintStage = 1;
-    state.score = Math.max(0, state.score - 15);
-    state.hintText = example.slice(0, 2);
-    state.message = `Hint: ${state.solutionsCount} words fit. One starts with ${state.hintText.toUpperCase()}… (−15 points)`;
-  } else {
-    state.hintStage = 2;
-    state.score = Math.max(0, state.score - 40);
-    state.hintText = example;
-    state.message = `Reveal: "${example}" works. Type it before the bar runs out! (−40 points)`;
-  }
-  playTone("click");
-  announce(state.message);
-  draw();
-}
-
-function skipWord() {
-  if (state.screen !== "play") return;
-  const example = findExampleWord(neededLetter(), state.rule, state.used);
-  playTone("wrong");
-  loseHeart("Skipped. You lose a heart.", example);
-}
-
-function applyShotScene() {
-  const scene = sceneForShot(shotName);
-  if (!scene) return false;
-  state.screen = scene.screen;
-  if (scene.bestScore !== undefined) state.bestScore = scene.bestScore;
-  if (scene.bestChain !== undefined) state.bestChain = scene.bestChain;
-  if (scene.chain) {
-    state.chain = [...scene.chain];
-    state.used = new Set(scene.chain);
-    state.prompt = scene.prompt;
-    state.rule = ruleById(scene.ruleId);
-    state.input = scene.input || "";
-    state.score = scene.score || 0;
-    state.streak = scene.streak || 0;
-    state.bestStreak = scene.bestStreak || 0;
-    state.hearts = scene.hearts ?? 3;
-    state.correctCount = scene.correctCount || 0;
-    state.timeLeft = scene.timeLeft ?? 12;
-    state.timerTotal = scene.timerTotal ?? 12;
-    state.message = scene.message || "";
-    state.scoreLine = scene.scoreLine || "";
-    state.floatText = scene.floatText || "";
-    state.levelUpText = scene.levelUpText || "";
-    state.wordsUntilRuleChange = 2;
-    state.hintStage = 0;
-    state.hintText = "";
-    state.failedAttempts = 0;
-    state.level = levelForCorrectCount(state.correctCount);
-    state.exampleWord = scene.exampleWord || "";
-    state.solutionsCount = solutionsFor(neededLetter(), state.rule, state.used).length;
-    state.lastSaveWord = scene.lastSaveWord || "";
-    if (scene.bestChain !== undefined) state.bestChain = scene.bestChain;
-    state.newBestScore = Boolean(scene.newBestScore);
-    state.newBestChain = Boolean(scene.newBestChain);
-  }
-  if (scene.screen === "end" && scene.score > state.bestScore) {
-    state.bestScore = scene.score;
-  }
-  draw();
-  return true;
-}
-
-bindGameInput({
-  onPlay: startGame,
-  onSubmit: submitWord,
-  onHint: useHint,
-  onSkip: skipWord,
-  onMute: () => {
-    state.muted = !state.muted;
-    draw();
-  },
-  onType: (value) => {
-    if (state.screen !== "play") return;
-    state.input = value;
-    const panel = document.querySelector(".check-panel");
-    if (panel) {
-      panel.innerHTML = `<p class="card-label">Live checklist</p>${checklistHtml(currentChecks(), value.trim().length > 0)}`;
-    }
-  },
-  onClear: () => {
-    state.input = "";
-    draw();
-  },
+bindInput(els, {
+  onType: () => refresh(),
+  onSubmit: handleSubmit,
+  onHint: handleHint,
+  onSkip: handleSkip,
+  onStart: () => { playClick(); startRun((Date.now() % 2147483647) >>> 0); },
+  onContinue: advanceCast,
+  onToggleSound: toggleSound,
+  isPlaying: () => Boolean(state && state.phase === "play"),
 });
 
-if (!applyShotScene()) {
-  draw();
+// Per-word countdown. Frozen in screenshot mode so scenes stay consistent.
+// The step is clamped so a backgrounded tab cannot drain the timer in one
+// jump, and the last five seconds tick softly.
+let lastTick = performance.now();
+let lastWholeSecond = -1;
+setInterval(() => {
+  const now = performance.now();
+  const dt = Math.min((now - lastTick) / 1000, 0.25);
+  lastTick = now;
+  if (SHOTS || !state || state.phase !== "play") return;
+  state.timerLeft -= dt;
+  if (state.timerLeft <= 0) {
+    state.timerLeft = 0;
+    lastWholeSecond = -1;
+    handleTimeout();
+    return;
+  }
+  const whole = Math.ceil(state.timerLeft);
+  if (whole <= 5 && whole !== lastWholeSecond) {
+    lastWholeSecond = whole;
+    playTick();
+  }
+  renderTimer(els, state);
+}, 100);
+
+// Restore the sound preference and show the title screen.
+try {
+  if (localStorage.getItem(SOUND_KEY) === "off") setSoundEnabled(false);
+} catch {
+  // ignore storage failures
+}
+document.getElementById("sound-button").textContent = soundEnabled() ? "Sound: on" : "Sound: off";
+renderBest(els, loadBest());
+showScreen(els, "title");
+
+// Screenshot driver: stage real game states for the dossier scenes.
+if (SHOTS) {
+  window.__sc = {
+    start(seed) { startRun(seed); return this.snapshot(); },
+    snapshot() {
+      return {
+        phase: state.phase,
+        spell: state.spell,
+        spellIndex: state.spellIndex,
+        slotIndex: state.slotIndex,
+        score: state.score,
+        combo: state.combo,
+        hearts: state.hearts,
+        currentLetter: state.currentLetter,
+        chain: state.chain.map((c) => c.word),
+        spellsCast: [...state.spellsCast],
+      };
+    },
+    steeringPick() {
+      const target = state.slots[state.slotIndex].letter;
+      const options = steeringWords(state.currentLetter, target, state.used);
+      options.sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+      return options[0] || null;
+    },
+    legalPick() {
+      const options = legalWords(state.currentLetter, state.used);
+      options.sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+      return options[0] || null;
+    },
+    play(word) {
+      els.input.value = word;
+      handleSubmit();
+      return this.snapshot();
+    },
+    setInput(word) {
+      els.input.value = word;
+      refresh();
+      return this.snapshot();
+    },
+    setTimer(seconds) {
+      state.timerLeft = seconds;
+      renderTimer(els, state);
+    },
+    timeout() { handleTimeout(); return this.snapshot(); },
+    continueCast() { advanceCast(); return this.snapshot(); },
+    showTitle() { showScreen(els, "title"); },
+  };
 }
