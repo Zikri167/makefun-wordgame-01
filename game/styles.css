@@ -717,3 +717,30 @@ body {
 .start-screen .howto-list li { margin: 5px 0; }
 .start-screen .btn-play { margin-top: 10px; }
 .start-screen .best-line { margin: 8px 0 2px; }
+
+/* ---- v3 additions: warm-up, daily, confetti, share ---- */
+.start-buttons { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin: 18px 0 6px; }
+.btn-daily { background: #2a9d8f; color: #fff; border: none; border-radius: 999px; padding: 12px 22px; font-size: 1rem; font-weight: 700; cursor: pointer; box-shadow: 0 4px 14px rgba(42,157,143,.35); transition: transform .12s ease, box-shadow .12s ease; }
+.btn-daily:hover { transform: translateY(-2px); box-shadow: 0 7px 18px rgba(42,157,143,.45); }
+.daily-badge { text-align: center; font-weight: 700; color: #177e70; letter-spacing: .04em; margin: 0 0 8px; }
+.warmup-banner { background: #fff3cd; border: 2px dashed #ffb703; color: #7a5b00; border-radius: 12px; padding: 10px 14px; text-align: center; font-weight: 600; margin: 10px 0; }
+.demo-chain .tile { animation: demo-pulse 2.4s ease-in-out infinite; }
+.demo-chain .tile-unit:nth-child(2) .tile { animation-delay: .4s; }
+.demo-chain .tile-unit:nth-child(3) .tile { animation-delay: .8s; }
+@keyframes demo-pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+.prompt-tail { animation: tail-glow 1.6s ease-in-out infinite; }
+@keyframes tail-glow { 0%,100% { text-shadow: 0 0 0 rgba(255,107,87,0); } 50% { text-shadow: 0 0 14px rgba(255,107,87,.75); } }
+.flame { display: inline-block; animation: flame-wiggle .5s ease-in-out infinite alternate; }
+@keyframes flame-wiggle { from { transform: rotate(-6deg) scale(1); } to { transform: rotate(6deg) scale(1.15); } }
+.confetti-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 40; }
+.confetti-piece { position: absolute; top: -16px; width: 9px; height: 15px; border-radius: 2px; opacity: .95; animation: confetti-fall 1.8s ease-in forwards; }
+@keyframes confetti-fall { to { transform: translateY(105vh) rotate(var(--spin, 540deg)); opacity: .7; } }
+.share-card { margin: 16px auto; max-width: 560px; text-align: center; }
+.share-text { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; border: 1px solid #d8cdb8; font-size: .95rem; margin: 8px 0 12px; background: #fffdf6; color: #33302a; }
+.howto-short { text-align: left; }
+@media (max-width: 560px) {
+  .start-buttons { flex-direction: column; align-items: stretch; }
+  .btn-daily, .btn-play { width: 100%; }
+}
+.mini-chain { display: flex; justify-content: center; flex-wrap: wrap; gap: 4px; margin: 14px 0 6px; }
+.start-buttons .btn-play { margin: 0; }

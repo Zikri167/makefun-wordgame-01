@@ -47,6 +47,8 @@ export function bindGameInput(handlers) {
     if (!button) return;
     const action = button.getAttribute("data-action");
     if (action === "play") handlers.onPlay();
+    if (action === "daily") handlers.onDaily();
+    if (action === "copy") handlers.onCopy();
     if (action === "submit") handlers.onSubmit();
     if (action === "hint") handlers.onHint();
     if (action === "skip") handlers.onSkip();

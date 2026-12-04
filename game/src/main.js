@@ -20,6 +20,17 @@ const liveRegion = document.getElementById("liveRegion");
 const shotName = readShotName(window.location.search);
 const random = shotName ? seededRandom(`echo-${shotName}`) : Math.random;
 
+// Daily Challenge: one seeded chain per calendar day, same for everyone.
+// The seed comes from the local date, so friends can compare results.
+function todayKey() {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+let rng = random;
+
 const state = {
   screen: "start",
   prompt: "",
@@ -52,6 +63,11 @@ const state = {
   bestChain: Number(window.localStorage.getItem("echoChainBestChain") || 0),
   newBestScore: false,
   newBestChain: false,
+  mode: "endless",
+  dailyKey: todayKey(),
+  celebrate: false,
+  copied: false,
+  shareLine: "",
   timerId: null,
   lastTick: 0,
   staged: Boolean(shotName),
@@ -71,10 +87,15 @@ function playTone(kind) {
       if (!AudioCtor) return;
       audioContext = new AudioCtor();
     }
+    // Correct answers climb a pentatonic ladder as the streak grows, so a
+    // long chain literally sounds better and better.
+    const ladder = [523, 587, 659, 784, 880, 1047, 1175, 1319, 1568, 1760];
+    const step = ladder[Math.min(state.streak, ladder.length - 1)];
     const notes = {
-      correct: [660, 880],
+      correct: [step, Math.round(step * 1.335)],
       wrong: [220, 180],
       click: [520],
+      levelup: [523, 659, 784, 1047],
       over: [392, 330, 262],
       tick: [740],
     }[kind] || [440];
@@ -137,12 +158,24 @@ function startTimer() {
   }, 100);
 }
 
+// Warm-up: the first two words carry no clock and no rule card, so a new
+// player learns the chain itself before the pressure arrives.
+const WARMUP_WORDS = 2;
+
+function inWarmup() {
+  return state.correctCount < WARMUP_WORDS;
+}
+
 function resetTimer() {
   state.timerTotal = timerForCorrectCount(state.correctCount);
   state.timeLeft = state.timerTotal;
   state.hintStage = 0;
   state.hintText = "";
   state.failedAttempts = 0;
+  if (inWarmup()) {
+    stopTimer();
+    return;
+  }
   startTimer();
 }
 
@@ -156,27 +189,34 @@ function refreshExample() {
   const solutions = solutionsFor(neededLetter(), state.rule, state.used);
   state.solutionsCount = solutions.length;
   state.exampleWord = solutions.length > 0
-    ? solutions[Math.floor(random() * solutions.length) % solutions.length]
+    ? solutions[Math.floor(rng() * solutions.length) % solutions.length]
     : "";
 }
 
 function chooseRuleForPrompt() {
   state.level = levelForCorrectCount(state.correctCount);
-  state.rule = pickRuleForLevel(neededLetter(), state.used, random(), state.level);
+  state.rule = inWarmup()
+    ? ruleById("any")
+    : pickRuleForLevel(neededLetter(), state.used, rng(), state.level);
   state.wordsUntilRuleChange = 3;
   refreshExample();
 }
 
 function freshPromptWord() {
   for (let attempt = 0; attempt < 24; attempt += 1) {
-    const word = pickStartWord(random());
+    const word = pickStartWord(rng());
     if (!state.used.has(word)) return word;
   }
-  return pickStartWord(random());
+  return pickStartWord(rng());
 }
 
-function startGame() {
+function startGame(mode = "endless") {
   playTone("click");
+  state.mode = mode;
+  state.dailyKey = todayKey();
+  state.celebrate = false;
+  state.copied = false;
+  rng = mode === "daily" ? seededRandom(`echo-daily-${state.dailyKey}`) : random;
   state.screen = "play";
   state.prompt = freshPromptWord();
   state.chain = [state.prompt];
@@ -192,7 +232,9 @@ function startGame() {
   state.levelUpText = "";
   state.newBestScore = false;
   state.newBestChain = false;
-  state.message = "Type a word that starts with the highlighted letter.";
+  state.message = mode === "daily"
+    ? `Daily Challenge ${state.dailyKey}. Warm-up first: two free words, no clock.`
+    : "Warm-up: type a word that starts with the highlighted letter. No clock yet — take your time.";
   state.scoreLine = "";
   state.floatText = "";
   state.shaking = false;
@@ -205,6 +247,8 @@ function startGame() {
 function endGame() {
   stopTimer();
   state.screen = "end";
+  state.celebrate = false;
+  state.shareLine = shareText();
   state.streak = 0;
   state.newBestScore = state.score > state.bestScore;
   if (state.newBestScore) {
@@ -320,6 +364,7 @@ function submitWord() {
   playTone("correct");
 
   const levelAfter = levelForCorrectCount(state.correctCount);
+  state.celebrate = false;
   if (levelAfter > levelBefore) {
     if (state.hearts < 3) {
       state.hearts += 1;
@@ -328,7 +373,16 @@ function submitWord() {
       state.score += 100;
       state.levelUpText = `LEVEL ${levelAfter}! Hearts full: +100 points`;
     }
-    playTone("click");
+    state.celebrate = true;
+    playTone("levelup");
+  }
+  const milestones = { 5: "Five in a row — you're on fire!", 10: "Ten straight! Unstoppable.", 15: "Fifteen! The chain sings.", 20: "Twenty in a row — legendary echo!" };
+  if (milestones[state.streak]) {
+    state.message = `Yes! ${word} joins the chain. ${milestones[state.streak]}`;
+    state.celebrate = true;
+  }
+  if (state.correctCount === WARMUP_WORDS) {
+    state.message = `Yes! ${word} joins the chain. Warm-up over — the timer and rule cards start now.`;
   }
 
   state.wordsUntilRuleChange -= 1;
@@ -355,7 +409,7 @@ function submitWord() {
 // Two-stage hints: first the shape of an answer, then the answer itself.
 function useHint() {
   if (state.screen !== "play" || state.hintStage >= 2) return;
-  const example = findRandomExampleWord(neededLetter(), state.rule, state.used, random());
+  const example = findRandomExampleWord(neededLetter(), state.rule, state.used, rng());
   if (!example) {
     state.message = "No hint is available for this prompt.";
     draw();
@@ -415,6 +469,10 @@ function applyShotScene() {
     state.exampleWord = scene.exampleWord || "";
     state.solutionsCount = solutionsFor(neededLetter(), state.rule, state.used).length;
     state.lastSaveWord = scene.lastSaveWord || "";
+    state.mode = scene.mode || "endless";
+    state.dailyKey = scene.dailyKey || state.dailyKey;
+    state.celebrate = Boolean(scene.celebrate);
+    state.shareLine = scene.shareLine || "";
     if (scene.bestChain !== undefined) state.bestChain = scene.bestChain;
     state.newBestScore = Boolean(scene.newBestScore);
     state.newBestChain = Boolean(scene.newBestChain);
@@ -426,8 +484,34 @@ function applyShotScene() {
   return true;
 }
 
+function shareText() {
+  const chained = Math.max(0, state.chain.length - 1);
+  const level = levelForCorrectCount(state.correctCount);
+  const label = state.mode === "daily" ? `Echo Chain Daily ${state.dailyKey}` : "Echo Chain";
+  return `${label} — Score ${state.score} · ${chained} words · Level ${level} · Best streak ×${state.bestStreak}. Can you beat my chain?`;
+}
+
+async function copyResult() {
+  const text = shareText();
+  try {
+    await navigator.clipboard.writeText(text);
+    state.copied = true;
+  } catch {
+    const box = document.getElementById("shareText");
+    if (box) {
+      box.select();
+      document.execCommand("copy");
+      state.copied = true;
+    }
+  }
+  announce("Result copied.");
+  draw();
+}
+
 bindGameInput({
-  onPlay: startGame,
+  onPlay: () => startGame("endless"),
+  onDaily: () => startGame("daily"),
+  onCopy: copyResult,
   onSubmit: submitWord,
   onHint: useHint,
   onSkip: skipWord,

@@ -68,22 +68,35 @@ export function renderStart(root, state) {
     <section class="screen start-screen">
       <p class="eyebrow">A last-letter word chain with a twist</p>
       <h1 class="game-title">Echo Chain</h1>
-      <p class="tagline">Each new word starts with the last letter of the word before it — and must also obey the rule card on the table.</p>
+      <p class="tagline">Each new word starts with the last letter of the word before it.</p>
+      <div class="mini-chain demo-chain" aria-label="Example chain">${wordTiles(["apple", "elephant", "tiger"], false)}</div>
+      <p class="mini-note">apple ends in <strong>E</strong> → <strong>e</strong>lephant ends in <strong>T</strong> → <strong>t</strong>iger. That's the whole game — then rule cards, combos and levels pile on.</p>
       <div class="howto panel">
-        <h2>How to Play</h2>
-        <ol class="howto-list">
-          <li><strong>Read the prompt.</strong> Its last letter is highlighted.</li>
-          <li><strong>Type a new word</strong> starting with that letter, from the 7,131-word dictionary, not used yet.</li>
-          <li><strong>Obey the rule card.</strong> It changes every 3 correct words. The live checklist checks you as you type.</li>
-          <li><strong>Level up every 8 words.</strong> The timer shrinks, harder cards appear, and you regain a heart. Streaks build a combo multiplier up to x4.</li>
-          <li><strong>Beat the timer.</strong> Timeouts and skips cost a heart. You have 3 hearts.</li>
+        <ol class="howto-list howto-short">
+          <li><strong>Type a word</strong> starting with the highlighted letter. The live checklist checks you as you type.</li>
+          <li><strong>Warm-up first:</strong> two free words with no clock, then the timer and rule cards arrive.</li>
+          <li><strong>Streaks multiply</strong> your score up to x4. Level up every 8 words; 3 hearts keep you alive.</li>
         </ol>
-        <div class="mini-chain" aria-label="Example chain">${wordTiles(["apple", "elephant", "tiger"], false)}</div>
-        <p class="mini-note">apple ends in E, so elephant follows; elephant ends in T, so tiger is next.</p>
       </div>
-      <button type="button" class="btn btn-play" data-action="play">Play</button>
+      <div class="start-buttons">
+        <button type="button" class="btn btn-play" data-action="play">Play</button>
+        <button type="button" class="btn btn-daily" data-action="daily">Daily Challenge · ${escapeHtml(state.dailyKey)}</button>
+      </div>
+      <p class="mini-note">The Daily Challenge deals everyone the same chain today — compare scores with friends.</p>
       <p class="best-line">Best score: <strong>${state.bestScore}</strong> · Longest chain: <strong>${state.bestChain} words</strong></p>
     </section>`;
+}
+
+function confettiHtml() {
+  const colors = ["#ff6b57", "#ffb703", "#2a9d8f", "#4361ee", "#ef476f"];
+  let pieces = "";
+  for (let i = 0; i < 28; i += 1) {
+    const left = (i * 37) % 100;
+    const delay = ((i * 53) % 40) / 100;
+    const spin = 360 + ((i * 71) % 360);
+    pieces += `<span class="confetti-piece" style="left:${left}%;background:${colors[i % colors.length]};animation-delay:${delay}s;--spin:${spin}deg"></span>`;
+  }
+  return `<div class="confetti-layer" aria-hidden="true">${pieces}</div>`;
 }
 
 export function renderPlay(root, state, checks) {
@@ -95,19 +108,24 @@ export function renderPlay(root, state, checks) {
   const levelPct = Math.round((intoLevel / WORDS_PER_LEVEL) * 100);
   const combo = comboForStreak(state.streak);
   const hintLabel = state.hintStage === 0 ? "Hint −15" : state.hintStage === 1 ? "Reveal −40" : "Hint used";
+  const warmup = state.correctCount < 2;
   root.innerHTML = `
     <section class="screen play-screen">
+      ${state.celebrate ? confettiHtml() : ""}
+      ${state.mode === "daily" ? `<p class="daily-badge">Daily Challenge · ${escapeHtml(state.dailyKey)}</p>` : ""}
       <header class="topbar">
         <div class="stat"><span class="stat-label">Score</span><span class="stat-value" id="scoreValue">${state.score}</span></div>
         <div class="stat stat-level"><span class="stat-label">Level</span><span class="stat-value">${level}</span></div>
-        <div class="stat${combo > 1 ? " stat-hot" : ""}"><span class="stat-label">${combo > 1 ? "Combo" : "Streak"}</span><span class="stat-value">${combo > 1 ? `x${combo}` : `×${state.streak}`}</span></div>
+        <div class="stat${combo > 1 ? " stat-hot" : ""}"><span class="stat-label">${combo > 1 ? "Combo" : "Streak"}</span><span class="stat-value">${state.streak >= 5 ? '<span class="flame" aria-hidden="true">🔥</span> ' : ""}${combo > 1 ? `x${combo}` : `×${state.streak}`}</span></div>
         <div class="stat stat-hearts"><span class="stat-label">Hearts</span>${heartsHtml(state.hearts)}</div>
         <button type="button" class="btn btn-small" data-action="mute" aria-label="Toggle sound">${state.muted ? "Sound: Off" : "Sound: On"}</button>
       </header>
       <div class="level-wrap" aria-hidden="true"><div class="level-bar" style="width:${levelPct}%"></div></div>
       <p class="level-text">Level ${level} · ${intoLevel}/${WORDS_PER_LEVEL} words to Level ${level + 1}${state.streak >= 3 ? ` · streak ×${state.streak}` : ""}</p>
-      <div class="timer-wrap" aria-hidden="true"><div class="timer-bar ${timerClass}" id="timerBar" style="width:${timerPct}%"></div></div>
-      <p class="timer-text"><span id="timerText">${state.timeLeft.toFixed(1)}</span>s left · next word starts with <strong>${needed}</strong></p>
+      ${warmup
+        ? `<p class="warmup-banner">Warm-up ${state.correctCount + 1} of 2 — no timer, no rule card. Just chain the letters!</p>`
+        : `<div class="timer-wrap" aria-hidden="true"><div class="timer-bar ${timerClass}" id="timerBar" style="width:${timerPct}%"></div></div>
+      <p class="timer-text"><span id="timerText">${state.timeLeft.toFixed(1)}</span>s left · next word starts with <strong>${needed}</strong></p>`}
       <div class="play-grid">
         <div class="prompt-card panel">
           <p class="card-label">Prompt word</p>
@@ -176,7 +194,11 @@ export function renderEnd(root, state) {
         <div class="chain-tiles">${wordTiles(state.chain, false)}</div>
       </div>
       <p class="best-line">Best score: <strong>${state.bestScore}</strong> · Longest chain: <strong>${state.bestChain} words</strong></p>
-      <button type="button" class="btn btn-play" data-action="play">Play Again</button>
+      ${state.shareLine ? `<div class="share-card panel"><p class="card-label">${state.mode === "daily" ? `Daily Challenge · ${escapeHtml(state.dailyKey)}` : "Share your run"}</p><input id="shareText" class="share-text" type="text" readonly value="${escapeHtml(state.shareLine)}" /><button type="button" class="btn btn-daily" data-action="copy">${state.copied ? "Copied!" : "Copy result"}</button></div>` : ""}
+      <div class="start-buttons">
+        <button type="button" class="btn btn-play" data-action="play">Play Again</button>
+        <button type="button" class="btn btn-daily" data-action="daily">Daily Challenge</button>
+      </div>
     </section>`;
 }
 

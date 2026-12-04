@@ -47,7 +47,7 @@ export const RULES = [
   makeRule("exact5", "Exactly Five", "The word must be exactly 5 letters long.", "tiger", (w) => w.length === 5, 2),
   makeRule("exact6", "Exactly Six", "The word must be exactly 6 letters long.", "turtle", (w) => w.length === 6, 2),
   makeRule("exact7", "Exactly Seven", "The word must be exactly 7 letters long.", "lantern", (w) => w.length === 7, 3),
-  makeRule("exact4", "Short Snap", "The word must be exactly 4 letters long.", "lion", (w) => w.length === 4, 1),
+  makeRule("exact4", "Short Snap", "The word must be exactly 4 letters long.", "lion", (w) => w.length === 4, 2),
   makeRule("long7", "Long Haul", "The word must be at least 7 letters long.", "elephant", (w) => w.length >= 7, 3),
   makeRule("short5", "Keep It Short", "The word must be at most 5 letters long.", "ocean", (w) => w.length <= 5, 1),
   makeRule("noE", "No E Allowed", "The word must not contain the letter E.", "guitar", (w) => !w.includes("e"), 3),
