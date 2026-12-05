@@ -1,65 +1,69 @@
-// Steering matrix for Spellchain.
+// Steering matrix: which dictionary words carry the chain from one
+// letter to another. Built once at load from the shipped dictionary.
 //
-// For every ordered pair of letters we precompute the dictionary words that
-// start with the first letter and end with the second. A word "steers" the
-// chain when its last letter equals the glowing spell slot, so these lists
-// answer the game's central question instantly: from the letter the chain
-// is on, which words land on the letter we need?
+// A word "steers" from letter A to letter B when it starts with A and
+// ends with B. The game asks this module three questions:
+//   - which unused words steer from the current letter to the target?
+//   - which unused words are legal at all from the current letter?
+//   - which seed words end on a given letter (to open a spell)?
 
 import { WORDS } from "./dictionary.js";
 
-const byStart = new Map(); // letter -> words starting with it
-const byPair = new Map(); // "a>b" -> words starting a, ending b
+const byStart = new Map(); // letter -> [words]
+const byStartEnd = new Map(); // "ab" -> [words]
+const byEnd = new Map(); // letter -> [words]
+
+function push(map, key, word) {
+  const list = map.get(key);
+  if (list) list.push(word);
+  else map.set(key, [word]);
+}
 
 for (const word of WORDS) {
   const first = word[0];
   const last = word[word.length - 1];
-  if (!byStart.has(first)) byStart.set(first, []);
-  byStart.get(first).push(word);
-  const key = first + ">" + last;
-  if (!byPair.has(key)) byPair.set(key, []);
-  byPair.get(key).push(word);
+  push(byStart, first, word);
+  push(byStartEnd, first + last, word);
+  push(byEnd, last, word);
 }
 
-// Words that start with `from` and land exactly on `to`.
+function fresh(list, used) {
+  if (!list) return [];
+  if (!used || used.size === 0) return list.slice();
+  return list.filter((w) => !used.has(w));
+}
+
+// Unused words that start on `from` and land on `to`.
 export function steeringWords(from, to, used) {
-  const list = byPair.get(from + ">" + to) || [];
-  if (!used) return [...list];
-  return list.filter((word) => !used.has(word));
+  return fresh(byStartEnd.get(from + to), used);
 }
 
-// How many dictionary words steer from one letter to another, ignoring the
-// words already played. Used to prove the curated spell list is solvable.
-export function steeringCount(from, to) {
-  return (byPair.get(from + ">" + to) || []).length;
-}
-
-// Any unused word that may legally continue the chain from `from`.
-export function legalWords(from, used) {
-  const list = byStart.get(from) || [];
-  if (!used) return [...list];
-  return list.filter((word) => !used.has(word));
-}
-
-// A friendly steering suggestion: prefer short words a player can actually
-// recall and type, breaking ties alphabetically so hints are stable.
-export function suggestSteeringWord(from, to, used) {
-  const options = steeringWords(from, to, used);
-  if (options.length === 0) return null;
-  options.sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
-  return options[0];
-}
-
-// How many unused steering words remain from one letter to another. The UI
-// uses this to tell the player how open the next slot still is.
-export function steeringOptionCount(from, to, used) {
+export function steeringCount(from, to, used) {
   return steeringWords(from, to, used).length;
 }
 
-// Fallback suggestion when no steering word exists: the shortest legal word.
-export function suggestLegalWord(from, used) {
-  const options = legalWords(from, used);
-  if (options.length === 0) return null;
-  options.sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
-  return options[0];
+// Every unused word that may legally follow a chain sitting on `from`.
+export function legalWords(from, used) {
+  return fresh(byStart.get(from), used);
+}
+
+export function openerCount(from, used) {
+  return legalWords(from, used).length;
+}
+
+// Words that end on `letter`, used to seed a spell whose first slot is
+// that letter. Prefer mid-length everyday words so the opening prompt
+// reads naturally; fall back to the full list when the shelf is thin.
+export function seedWordsFor(letter) {
+  const all = byEnd.get(letter) || [];
+  const friendly = all.filter((w) => w.length >= 4 && w.length <= 7);
+  return friendly.length >= 4 ? friendly : all.slice();
+}
+
+// Letters whose opener shelf is thin enough to deserve a warning when
+// the chain lands on them.
+export const TRICKY_LETTERS = new Set(["x", "z", "q", "j", "k"]);
+
+export function isTrickyLetter(letter, used) {
+  return TRICKY_LETTERS.has(letter) || openerCount(letter, used) <= 30;
 }

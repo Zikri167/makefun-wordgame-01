@@ -1,11 +1,12 @@
-// Spellchain dictionary: 7,131 common English words, grouped by first letter.
-// Includes everyday words, plurals, verb forms (cats, went, running) and
-// comparatives, so a real word a player tries is almost never rejected.
-// Every word is 3 to 12 letters, typed without spaces or hyphens. The word
-// list itself is unchanged from the previous entry; Spellchain derives its
-// steering matrix (which words start on one letter and land on another)
-// from this data at load, and the curated spell list is proven against that
-// matrix so a steering word exists at every slot.
+// Spellchain v4 spellbook dictionary: 7,131 common English words,
+// grouped by first letter. Everyday words, plurals, verb forms (cats,
+// went, running) and comparatives are all included, so a real word a
+// player tries is almost never rejected. Every word runs 3 to 12
+// letters, typed without spaces or hyphens. The word data below is
+// unchanged from the previous entry; the steering matrix (which words
+// start on one letter and land on another) is derived from it at load,
+// and every curated spell is proven against that matrix so a steering
+// word exists at every slot.
 
 const WORD_GROUPS = [
   // A

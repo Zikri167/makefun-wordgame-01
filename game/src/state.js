@@ -1,330 +1,398 @@
-// Spellchain game state: the pure rules engine.
+// Run state and rules for Spellchain v4.
 //
-// This module knows nothing about the DOM. It owns the run state (spell
-// slots, chain, hearts, combo, timer budget, score) and every legal
-// transition: submitting a word, timing out, skipping, asking for a hint.
-// Rendering and input layers read this state and call these functions.
+// The chain sits on a prompt word; the player answers with a word that
+// starts with the prompt's last letter. Where the answer lands decides
+// everything: land on the glowing spell slot and it ignites gold, land
+// elsewhere and the chain drifts on from the new letter with the slot
+// still dark. When no unused word can steer to the glowing slot, the
+// slot turns into a wild echo that any landing fills in silver, so the
+// chain can never lock. A second safety net, the respark, restarts the
+// prompt from the last lit slot if a letter's whole opener shelf has
+// been used up.
 //
-// The solvability contract lives here too. Spells are curated so a steering
-// word exists at every slot, but drift plays can still steer the chain onto
-// a letter with no unused steering word left. In that case the glowing slot
-// becomes a "wild echo": the next accepted word fills it in silver for
-// reduced points. And if the chain ever lands on a letter with no legal
-// word at all, a rescue seed word restarts the chain. Play can never lock.
+// This module is pure logic: no DOM, no timers. The clock lives in
+// main.js, which calls timeoutPrompt when a word's time runs out.
 
 import { isDictionaryWord, suggestWords } from "./dictionary.js";
 import {
-  legalWords, steeringOptionCount, steeringWords, suggestLegalWord, suggestSteeringWord,
+  legalWords,
+  openerCount,
+  seedWordsFor,
+  steeringWords,
 } from "./matrix.js";
-import { SEED_WORDS, SPELL_POOLS, SPELL_TIMERS } from "./spells.js";
-import { HINT_COSTS, castBonus, scoreWord } from "./scoring.js";
+import {
+  CAST_BONUS,
+  HEART_BONUS,
+  HINT_COSTS,
+  multiplierForStreak,
+  scoreWord,
+} from "./scoring.js";
+import { STAGES, drawSpells, mulberry32 } from "./spells.js";
 
-// Small deterministic RNG so tests and screenshots can replay exact runs.
-export function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function next() {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+export const MAX_HEARTS = 3;
+
+function normalize(raw) {
+  return String(raw || "").trim().toLowerCase();
 }
 
-function pick(rng, list) {
-  return list[Math.floor(rng() * list.length) % list.length];
+function openSpell(state, spellWord) {
+  state.spell = spellWord;
+  state.slots = [...spellWord].map((letter, i) => ({
+    letter,
+    fill: i === 0 ? "gold" : null,
+  }));
+  state.slotIndex = 1;
+  state.currentLetter = spellWord[0];
+  const seeds = seedWordsFor(spellWord[0]).filter((w) => !state.used.has(w));
+  const shelf = seeds.length > 0 ? seeds : seedWordsFor(spellWord[0]);
+  state.promptWord = shelf[Math.floor(state.rng() * shelf.length)];
+  state.used.add(state.promptWord);
+  state.chain.push({ word: state.promptWord, kind: "seed" });
+  resetPrompt(state);
+  refreshWild(state);
 }
 
-export function createRun(seed) {
+function resetPrompt(state) {
+  state.failsOnPrompt = 0;
+  state.hintStage = 0;
+  state.hintWord = null;
+  state.nudgeShown = false;
+  state.secondsLeft = STAGES[state.spellIndex].secondsPerWord;
+}
+
+function refreshWild(state) {
+  const target = state.slots[state.slotIndex]?.letter;
+  state.wildActive =
+    target !== undefined &&
+    steeringWords(state.currentLetter, target, state.used).length === 0;
+}
+
+// If the current letter has no unused legal word at all, respark: a
+// fresh seed word ending on the last lit slot letter becomes the new
+// prompt, so play always continues. Returns true when a respark fired.
+function maybeRespark(state) {
+  if (legalWords(state.currentLetter, state.used).length > 0) return false;
+  const anchor = state.slots[state.slotIndex - 1].letter;
+  const seeds = seedWordsFor(anchor).filter((w) => !state.used.has(w));
+  const shelf = seeds.length > 0 ? seeds : seedWordsFor(anchor);
+  state.promptWord = shelf[Math.floor(state.rng() * shelf.length)];
+  state.used.add(state.promptWord);
+  state.currentLetter = anchor;
+  state.chain.push({ word: state.promptWord, kind: "respark" });
+  resetPrompt(state);
+  refreshWild(state);
+  return true;
+}
+
+export function createRun(seed, mode = "normal") {
   const rng = mulberry32(seed);
   const state = {
+    seed,
+    mode,
     rng,
-    phase: "play", // play | cast | victory | gameover
+    phase: "play",
     spellIndex: 0,
+    spells: drawSpells(rng),
     spell: "",
-    slots: [], // { letter, status: filled|gold|silver|glow|dark }
+    slots: [],
     slotIndex: 1,
-    chain: [], // { word, kind: seed|steer|drift|wild|assist|rescue }
-    used: new Set(),
     currentLetter: "",
     promptWord: "",
+    chain: [],
+    used: new Set(),
+    hearts: MAX_HEARTS,
     score: 0,
-    combo: 0,
-    bestCombo: 0,
-    hearts: 3,
-    timerTotal: SPELL_TIMERS[0],
-    timerLeft: SPELL_TIMERS[0],
-    failsOnPrompt: 0,
-    hintStage: 0, // 0 none, 1 opening letters shown, 2 full word shown
-    hintText: "",
-    nudgeShown: false,
+    streak: 0,
+    bestStreak: 0,
+    warmupPending: true,
     wildActive: false,
-    message: "",
-    lastAward: null, // { word, kind, base, mult, time, total }
-    lastCast: null, // { spell, bonus, heartRefilled }
-    spellsCast: [],
-    longestWord: "",
-    wordsPlayed: 0,
+    failsOnPrompt: 0,
+    hintStage: 0,
+    hintWord: null,
+    nudgeShown: false,
+    secondsLeft: STAGES[0].secondsPerWord,
+    lastLine: "",
+    lastKind: null,
+    stats: {
+      wordsPlayed: 0,
+      steeringHits: 0,
+      drifts: 0,
+      wilds: 0,
+      longestWord: "",
+      casts: [],
+    },
   };
-  beginSpell(state, 0);
+  openSpell(state, state.spells[0]);
   return state;
 }
 
-function beginSpell(state, index) {
-  state.spellIndex = index;
-  state.spell = pick(state.rng, SPELL_POOLS[index]);
-  state.slots = [...state.spell].map((letter, i) => ({
-    letter,
-    status: i === 0 ? "filled" : i === 1 ? "glow" : "dark",
-  }));
-  state.slotIndex = 1;
-  state.timerTotal = SPELL_TIMERS[index];
-  state.timerLeft = state.timerTotal;
-  state.failsOnPrompt = 0;
-  state.hintStage = 0;
-  state.hintText = "";
-  state.nudgeShown = false;
-  state.lastAward = null;
-
-  const firstLetter = state.spell[0];
-  const seeds = (SEED_WORDS[firstLetter] || []).filter((w) => !state.used.has(w));
-  const seedWord = seeds.length > 0 ? pick(state.rng, seeds) : suggestLegalWord(firstLetter, state.used);
-  if (seedWord) {
-    state.used.add(seedWord);
-    state.chain.push({ word: seedWord, kind: "seed" });
-    state.promptWord = seedWord;
-    state.currentLetter = seedWord[seedWord.length - 1];
-  }
-  refreshWild(state);
-  state.message = `Spell ${index + 1} of 3: steer the chain onto each glowing letter.`;
-}
-
 export function targetLetter(state) {
-  return state.slots[state.slotIndex] ? state.slots[state.slotIndex].letter : "";
+  return state.slots[state.slotIndex]?.letter ?? null;
 }
 
-// Recompute whether the glowing slot is a wild echo, and rescue the chain
-// if it somehow has no legal continuation at all.
-function refreshWild(state) {
-  if (legalWords(state.currentLetter, state.used).length === 0) {
-    rescueChain(state);
-  }
+// Rank near-miss spellings so the suggestion is the most useful one:
+// a word that starts on the chain letter beats one that does not, a
+// steering landing beats a drift, then the closest length wins.
+function bestSuggestion(state, word) {
+  const near = suggestWords(word, 12).filter((w) => !state.used.has(w));
+  if (near.length === 0) return null;
   const target = targetLetter(state);
-  state.wildActive = steeringWords(state.currentLetter, target, state.used).length === 0;
-}
-
-function rescueChain(state) {
-  // Restart from a seed ending on the last filled slot letter, where the
-  // curated spell guarantees steering words exist.
-  const anchor = state.slots[state.slotIndex - 1]
-    ? state.slots[state.slotIndex - 1].letter
-    : state.spell[0];
-  const seeds = (SEED_WORDS[anchor] || []).filter((w) => !state.used.has(w));
-  const word = seeds.length > 0 ? pick(state.rng, seeds) : suggestLegalWord(anchor, state.used);
-  if (!word) return;
-  state.used.add(word);
-  state.chain.push({ word, kind: "rescue" });
-  state.promptWord = word;
-  state.currentLetter = word[word.length - 1];
-  state.combo = 0;
-  state.message = "The chain faded, so a fresh seed word takes its place.";
-}
-
-// Live checklist data for the word currently being typed.
-export function evaluateInput(state, raw) {
-  const word = String(raw || "").trim().toLowerCase();
-  const landing = word.length > 0 ? word[word.length - 1] : "";
-  const target = targetLetter(state);
-  return {
-    word,
-    startsOk: word.length > 0 && word[0] === state.currentLetter,
-    dictOk: word.length >= 3 && isDictionaryWord(word),
-    freshOk: word.length > 0 && !state.used.has(word),
-    landing,
-    steers: landing !== "" && landing === target,
-    wild: state.wildActive,
-    target,
+  const rank = (w) => {
+    let score = Math.abs(w.length - word.length) * 10;
+    if (w[0] !== state.currentLetter) score += 1000;
+    if (!state.wildActive && w[w.length - 1] !== target) score += 100;
+    return score;
   };
+  return near.slice().sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))[0];
 }
 
-function rejectReason(state, info) {
-  if (info.word.length < 3) return "Words need at least three letters.";
-  if (!info.startsOk) return `Your word must start with ${state.currentLetter.toUpperCase()}.`;
-  if (!info.freshOk) return `"${info.word}" is already in the chain.`;
-  if (!info.dictOk) {
-    const near = suggestWords(info.word, 1);
-    return near.length > 0
-      ? `That word is not in the spellbook. Did you mean "${near[0]}"?`
-      : "That word is not in the spellbook.";
+// Live reading of a draft word for the preview chip and checklist.
+export function evaluateDraft(state, raw) {
+  const word = normalize(raw);
+  const target = targetLetter(state);
+  const result = {
+    word,
+    landing: word.length > 0 ? word[word.length - 1] : null,
+    startsOk: false,
+    inDict: false,
+    fresh: false,
+    steering: null,
+    suggestion: null,
+  };
+  if (word.length === 0) return result;
+  result.startsOk = word[0] === state.currentLetter;
+  result.inDict = /^[a-z]+$/.test(word) && isDictionaryWord(word);
+  result.fresh = !state.used.has(word);
+  if (!result.inDict && /^[a-z]+$/.test(word)) {
+    result.suggestion = bestSuggestion(state, word);
+  }
+  if (result.startsOk && result.inDict && result.fresh) {
+    if (state.wildActive) result.steering = "wild";
+    else result.steering = result.landing === target ? "steer" : "drift";
+  }
+  return result;
+}
+
+// Pick the word a hint or nudge will point at: a steering word when one
+// exists, otherwise (wild echo) the legal word that leaves the richest
+// shelf for the slot after this one.
+function pickHintWord(state) {
+  const target = targetLetter(state);
+  const nextTarget = state.slots[state.slotIndex + 1]?.letter;
+  const rank = (w) => {
+    const onward = nextTarget
+      ? steeringWords(w[w.length - 1], nextTarget, state.used).length
+      : 0;
+    return -onward * 1000 + w.length * 10 + w.charCodeAt(0) / 1000;
+  };
+  const steering = steeringWords(state.currentLetter, target, state.used);
+  const pool = steering.length > 0 ? steering : legalWords(state.currentLetter, state.used);
+  if (pool.length === 0) return null;
+  return pool.slice().sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))[0];
+}
+
+function openingOf(word) {
+  return word.slice(0, Math.min(2, word.length));
+}
+
+// Two failed submits on one prompt earn a free nudge: the opening
+// letters of a steering word, announced once per prompt.
+function maybeNudge(state) {
+  if (state.failsOnPrompt < 2 || state.nudgeShown) return null;
+  state.nudgeShown = true;
+  const word = pickHintWord(state);
+  if (!word) return null;
+  state.hintWord = word;
+  if (state.hintStage < 1) state.hintStage = 1;
+  return `Free nudge: a steering word starts with “${openingOf(word)}…”.`;
+}
+
+export function submitWord(state, raw) {
+  if (state.phase !== "play") return { ok: false, reason: "not-playing" };
+  const word = normalize(raw);
+  const fail = (reason, message, suggestion = null) => {
+    state.failsOnPrompt += 1;
+    const nudge = maybeNudge(state);
+    return { ok: false, reason, message, suggestion, nudge };
+  };
+  if (word.length === 0) {
+    return fail("empty", "Type a word first — the chain is waiting.");
+  }
+  if (!/^[a-z]+$/.test(word)) {
+    return fail("letters", "Letters only, no spaces or symbols.");
+  }
+  if (word[0] !== state.currentLetter) {
+    return fail(
+      "start",
+      `Your word must start with ${state.currentLetter.toUpperCase()} — the chain sits on “${state.promptWord}”.`,
+    );
+  }
+  if (!isDictionaryWord(word)) {
+    const suggestion = bestSuggestion(state, word);
+    return fail(
+      "dictionary",
+      suggestion
+        ? `“${word}” is not in the spellbook. Did you mean “${suggestion}”?`
+        : `“${word}” is not in the spellbook dictionary.`,
+      suggestion,
+    );
+  }
+  if (state.used.has(word)) {
+    return fail("used", `“${word}” already appears in this chain — find a fresh word.`);
+  }
+
+  const target = targetLetter(state);
+  const landing = word[word.length - 1];
+  let kind;
+  if (state.wildActive) kind = "wild";
+  else kind = landing === target ? "steer" : "drift";
+
+  const scored = scoreWord({
+    kind,
+    word,
+    secondsLeft: state.secondsLeft,
+    warmup: state.warmupPending,
+    streakBefore: state.streak,
+  });
+  state.score += scored.total;
+  state.streak = scored.streakAfter;
+  state.bestStreak = Math.max(state.bestStreak, state.streak);
+  state.warmupPending = false;
+  state.used.add(word);
+  state.chain.push({ word, kind });
+  state.promptWord = word;
+  state.currentLetter = landing;
+  state.stats.wordsPlayed += 1;
+  if (word.length > state.stats.longestWord.length) {
+    state.stats.longestWord = word;
+  }
+  if (kind === "steer") state.stats.steeringHits += 1;
+  if (kind === "wild") state.stats.wilds += 1;
+  if (kind === "drift") state.stats.drifts += 1;
+
+  const kindWord =
+    kind === "steer"
+      ? `lands on ${landing.toUpperCase()} — slot ignited`
+      : kind === "wild"
+        ? `wild echo — slot filled in silver`
+        : `lands on ${landing.toUpperCase()} — drift, slot stays dark`;
+  state.lastLine = `${word} ${kindWord}: ${scored.line} → score ${state.score}`;
+  state.lastKind = kind;
+
+  let cast = false;
+  if (kind === "steer" || kind === "wild") {
+    state.slots[state.slotIndex].fill = kind === "steer" ? "gold" : "silver";
+    state.slotIndex += 1;
+    if (state.slotIndex >= state.slots.length) {
+      cast = true;
+      state.score += CAST_BONUS;
+      state.stats.casts.push(state.spell);
+      state.lastLine += ` · Spell cast bonus +${CAST_BONUS} → score ${state.score}`;
+      state.phase = state.spellIndex >= 2 ? "victory-pending" : "cast";
+      if (state.phase === "victory-pending") {
+        const heartBonus = state.hearts * HEART_BONUS;
+        state.score += heartBonus;
+        state.lastLine += ` · ${state.hearts} hearts × ${HEART_BONUS} = +${heartBonus} → final score ${state.score}`;
+        state.phase = "victory";
+      }
+    }
+  }
+
+  resetPrompt(state);
+  let resparked = false;
+  if (state.phase === "play") {
+    refreshWild(state);
+    resparked = maybeRespark(state);
+  }
+  return { ok: true, kind, word, landing, scored, cast, resparked };
+}
+
+// Move from the cast celebration into the next spell.
+export function continueAfterCast(state) {
+  if (state.phase !== "cast") return false;
+  state.spellIndex += 1;
+  state.phase = "play";
+  openSpell(state, state.spells[state.spellIndex]);
+  return true;
+}
+
+function loseHeartAndRespark(state, cause) {
+  state.hearts -= 1;
+  state.streak = 0;
+  if (state.hearts <= 0) {
+    state.phase = "gameover";
+    return { gameover: true, cause };
+  }
+  const anchor = state.slots[state.slotIndex - 1].letter;
+  const seeds = seedWordsFor(anchor).filter((w) => !state.used.has(w));
+  const shelf = seeds.length > 0 ? seeds : seedWordsFor(anchor);
+  state.promptWord = shelf[Math.floor(state.rng() * shelf.length)];
+  state.used.add(state.promptWord);
+  state.currentLetter = anchor;
+  state.chain.push({ word: state.promptWord, kind: "respark" });
+  resetPrompt(state);
+  refreshWild(state);
+  return { gameover: false, cause };
+}
+
+export function skipPrompt(state) {
+  if (state.phase !== "play") return { gameover: false, cause: "skip" };
+  return loseHeartAndRespark(state, "skip");
+}
+
+export function timeoutPrompt(state) {
+  if (state.phase !== "play" || state.warmupPending) {
+    return { gameover: false, cause: "timeout" };
+  }
+  return loseHeartAndRespark(state, "timeout");
+}
+
+// Two-stage hint: opening letters, then the full word. The cost is
+// deducted immediately and reported so the score always reconciles.
+export function useHint(state) {
+  if (state.phase !== "play") return { ok: false, reason: "not-playing" };
+  if (state.hintStage >= 2) return { ok: false, reason: "spent" };
+  const word = state.hintWord || pickHintWord(state);
+  if (!word) return { ok: false, reason: "none" };
+  state.hintWord = word;
+  const cost = HINT_COSTS[state.hintStage];
+  state.score -= cost;
+  state.hintStage += 1;
+  const text =
+    state.hintStage === 1
+      ? `Hint (−${cost}): a steering word starts with “${openingOf(word)}…” → score ${state.score}`
+      : `Hint (−${cost}): try “${word}” → score ${state.score}`;
+  return { ok: true, cost, stage: state.hintStage, word, text };
+}
+
+export function hintButtonLabel(state) {
+  if (state.hintStage === 0) return `Hint: opening letters (−${HINT_COSTS[0]})`;
+  if (state.hintStage === 1) return `Hint: full word (−${HINT_COSTS[1]})`;
+  return "Hint used";
+}
+
+export function trickyWarning(state) {
+  const count = openerCount(state.currentLetter, state.used);
+  const letter = state.currentLetter.toUpperCase();
+  if (count <= 30) {
+    return `Tricky letter: only ${count} unused spellbook words start with ${letter}. Choose your landing with care.`;
   }
   return "";
 }
 
-// Submit a typed word. Returns a result describing what happened so the UI
-// can animate and announce it.
-export function submitWord(state, raw) {
-  if (state.phase !== "play") return { ok: false, reason: "The run is not in play." };
-  const info = evaluateInput(state, raw);
-  const reason = rejectReason(state, info);
-  if (reason) {
-    state.failsOnPrompt += 1;
-    state.message = reason;
-    if (state.failsOnPrompt >= 2 && !state.nudgeShown) {
-      const help = suggestSteeringWord(state.currentLetter, targetLetter(state), state.used)
-        || suggestLegalWord(state.currentLetter, state.used);
-      if (help) {
-        state.nudgeShown = true;
-        state.hintText = `Free nudge: a steering word begins "${help.slice(0, 2)}…"`;
-      }
-    }
-    return { ok: false, reason };
-  }
-
-  const word = info.word;
-  const kind = info.steers ? "steer" : state.wildActive ? "wild" : "drift";
-  if (kind === "steer") {
-    state.combo += 1;
-    state.bestCombo = Math.max(state.bestCombo, state.combo);
-  } else if (kind === "drift") {
-    state.combo = 0;
-  }
-  const award = scoreWord(kind, word, state.combo, state.timerLeft, state.timerTotal);
-  state.score += award.total;
-  state.lastAward = { word, kind, ...award };
-  state.used.add(word);
-  state.chain.push({ word, kind });
-  state.wordsPlayed += 1;
-  if (word.length > state.longestWord.length) state.longestWord = word;
-  state.promptWord = word;
-  state.currentLetter = info.landing;
-  state.failsOnPrompt = 0;
-  state.hintStage = 0;
-  state.hintText = "";
-  state.nudgeShown = false;
-  state.timerLeft = state.timerTotal;
-
-  let cast = null;
-  if (kind === "steer" || kind === "wild") {
-    state.slots[state.slotIndex].status = kind === "steer" ? "gold" : "silver";
-    state.slotIndex += 1;
-    if (state.slotIndex >= state.slots.length) {
-      cast = completeSpell(state);
-    } else {
-      state.slots[state.slotIndex].status = "glow";
-    }
-  }
-  if (!cast) {
-    refreshWild(state);
-    if (kind === "steer") {
-      state.message = `Steering hit! "${word}" ignites the ${info.landing.toUpperCase()} slot.`;
-    } else if (kind === "wild") {
-      state.message = `Wild echo: "${word}" fills the slot in silver.`;
-    } else if (state.wildActive) {
-      state.message = `"${word}" drifts to ${info.landing.toUpperCase()}. No steering word remains from here, so the next slot is a wild echo.`;
-    } else {
-      const open = steeringOptionCount(state.currentLetter, targetLetter(state), state.used);
-      state.message = `"${word}" drifts to ${info.landing.toUpperCase()}. The slot stays dark — ${open} word${open === 1 ? "" : "s"} can still steer to ${targetLetter(state).toUpperCase()}.`;
-    }
-  }
-  return { ok: true, kind, award, cast };
-}
-
-function completeSpell(state) {
-  const heartsFull = state.hearts >= 3;
-  const bonus = castBonus(state.spell, heartsFull);
-  state.score += bonus;
-  if (!heartsFull) state.hearts += 1;
-  state.spellsCast.push(state.spell);
-  state.lastCast = { spell: state.spell, bonus, heartRefilled: !heartsFull };
-  state.phase = state.spellsCast.length >= 3 ? "victory" : "cast";
-  state.message = `Spell cast: ${state.spell.toUpperCase()}!`;
-  return state.lastCast;
-}
-
-// Advance from the celebration into the next spell.
-export function continueAfterCast(state) {
-  if (state.phase !== "cast") return;
-  state.phase = "play";
-  beginSpell(state, state.spellIndex + 1);
-}
-
-// The per-word timer ran out: lose a heart, keep the same prompt, and get a
-// free opening-letters nudge as consolation.
-export function applyTimeout(state) {
-  if (state.phase !== "play") return { ok: false };
-  state.hearts -= 1;
-  state.combo = 0;
-  state.timerLeft = state.timerTotal;
-  state.failsOnPrompt = 0;
-  state.hintStage = 0;
-  const help = suggestSteeringWord(state.currentLetter, targetLetter(state), state.used)
-    || suggestLegalWord(state.currentLetter, state.used);
-  state.hintText = help ? `Time! A word that works begins "${help.slice(0, 2)}…"` : "";
-  state.nudgeShown = true;
-  if (state.hearts <= 0) {
-    state.phase = "gameover";
-    state.message = "The last heart fades. The spellbook closes.";
-  } else {
-    state.message = "Out of time — a heart fades, but the chain holds.";
-  }
-  return { ok: true, gameOver: state.phase === "gameover" };
-}
-
-// Deliberate skip: lose a heart and let the spellbook play a word for you.
-// A steering word fills the slot in silver; otherwise the chain drifts.
-export function applySkip(state) {
-  if (state.phase !== "play") return { ok: false };
-  state.hearts -= 1;
-  state.combo = 0;
-  const steering = suggestSteeringWord(state.currentLetter, targetLetter(state), state.used);
-  const played = steering || suggestLegalWord(state.currentLetter, state.used);
-  if (played) {
-    state.used.add(played);
-    state.chain.push({ word: played, kind: "assist" });
-    state.promptWord = played;
-    state.currentLetter = played[played.length - 1];
-    state.wordsPlayed += 1;
-    if (steering) {
-      state.slots[state.slotIndex].status = "silver";
-      state.slotIndex += 1;
-      if (state.slotIndex >= state.slots.length) {
-        completeSpell(state);
-        return { ok: true, played, cast: true };
-      }
-      state.slots[state.slotIndex].status = "glow";
-    }
-  }
-  state.timerLeft = state.timerTotal;
-  state.failsOnPrompt = 0;
-  state.hintStage = 0;
-  state.hintText = "";
-  state.nudgeShown = false;
-  state.lastAward = null;
-  if (state.hearts <= 0) {
-    state.phase = "gameover";
-    state.message = "The last heart fades. The spellbook closes.";
-  } else {
-    refreshWild(state);
-    state.message = played
-      ? `Skipped: the spellbook plays "${played}" for you.`
-      : "Skipped.";
-  }
-  return { ok: true, played, gameOver: state.phase === "gameover" };
-}
-
-// Two hint stages: opening letters, then the full steering word. Each shows
-// its cost on the button and deducts it from the score.
-export function applyHint(state) {
-  if (state.phase !== "play" || state.hintStage >= 2) return { ok: false };
-  const help = suggestSteeringWord(state.currentLetter, targetLetter(state), state.used)
-    || suggestLegalWord(state.currentLetter, state.used);
-  if (!help) return { ok: false };
-  state.hintStage += 1;
-  const cost = state.hintStage === 1 ? HINT_COSTS.opening : HINT_COSTS.full;
-  state.score = Math.max(0, state.score - cost);
-  state.hintText = state.hintStage === 1
-    ? `Hint (−${cost}): a steering word begins "${help.slice(0, 2)}…"`
-    : `Hint (−${cost}): play "${help}".`;
-  state.message = state.hintText;
-  return { ok: true, stage: state.hintStage, cost, word: help };
+export function shareText(state) {
+  const spells = state.stats.casts
+    .map((s) => s.toUpperCase())
+    .join(" · ");
+  const outcome =
+    state.phase === "victory"
+      ? `I cast all three spells (${spells})`
+      : `I cast ${state.stats.casts.length} of 3 spells`;
+  return (
+    `Spellchain — ${outcome} with ${state.score} points. ` +
+    `Best combo ×${multiplierForStreak(state.bestStreak)}, ` +
+    `longest word “${state.stats.longestWord || "—"}”, ` +
+    `${state.stats.steeringHits} steering hits in a chain of ${state.chain.length} words. ` +
+    `Steer the chain, cast the spell!`
+  );
 }

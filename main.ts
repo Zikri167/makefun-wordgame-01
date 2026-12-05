@@ -1,5 +1,5 @@
-// Spellchain hand-in: copy the static game and screenshots to the output
-// directory, then write the make.fun dossier for them.
+// Spellchain v4 hand-in: copy the static game and screenshots to the
+// output directory, then write the make.fun dossier for them.
 
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

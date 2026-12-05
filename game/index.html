@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Spellchain — steer the chain, cast the spell</title>
-<meta name="description" content="Spellchain is a word game about aiming: every word you play must start with the last letter of the word before it, and its own last letter decides whether the spell slot ignites. Cast three spells to win.">
-<meta name="theme-color" content="#171233">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23171233'/%3E%3Ctext x='16' y='23' font-size='19' text-anchor='middle' fill='%23ffd35c' font-family='Georgia,serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E">
+<meta name="description" content="Spellchain is a word game about aim: every word you play starts with the last letter of the word before it, and its own last letter decides whether the next spell slot ignites. Cast three spells to win.">
+<meta name="theme-color" content="#14102e">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314102e'/%3E%3Ctext x='16' y='23' font-size='19' text-anchor='middle' fill='%23ffd35c' font-family='Georgia,serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -17,50 +17,68 @@
       <h1 class="title">Spellchain</h1>
       <p class="tagline">Steer the chain. Ignite the spell.</p>
     </div>
-    <button id="sound-button" class="btn btn-quiet" type="button">Sound: on</button>
+    <button id="sound-button" class="btn btn-quiet" type="button" aria-pressed="true">Sound: on</button>
   </header>
 
   <!-- Title and how to play -->
   <section id="screen-title" class="panel" aria-labelledby="howto-heading">
     <h2 id="howto-heading">How to play</h2>
     <p>
-      A spell word waits as a row of rune slots: the first is lit, the next glows.
-      You build a word chain — every word starts with the last letter of the word
-      before it, comes from the spellbook dictionary of 7,131 everyday words, and
-      never repeats.
+      A spell waits at the top of the page as a row of rune slots: the first
+      already lit, the next glowing gold. You grow a word chain — every word
+      starts with the last letter of the word before it, comes from the
+      spellbook dictionary of 7,131 everyday words, and never repeats.
     </p>
     <p>
-      The twist: <strong>the last letter of your word is your aim.</strong> Land it
-      on the glowing slot and the slot ignites gold, your combo grows, and steering
-      points pour in. Land anywhere else and the chain continues from that letter —
-      but the slot stays dark, the points are small, and your combo resets.
+      The twist is aim: <strong>the last letter of your word is where the
+      chain lands.</strong> Land on the glowing slot and it ignites gold,
+      your combo multiplier climbs, and steering points pour in. Land
+      anywhere else and the chain still continues from that letter — but the
+      slot stays dark, the points are small, and your combo resets. Every
+      word is a choice about where the chain goes next.
     </p>
-    <div class="example" aria-label="Worked example">
-      <p class="example-label">A worked example — the spell is SERENE</p>
-      <div class="example-row">
-        <span class="slot slot-filled">S</span>
-        <span class="slot slot-glow">E</span>
-        <span class="slot slot-dark">·</span>
-        <span class="slot slot-dark">·</span>
-        <span class="slot slot-dark">·</span>
-        <span class="slot slot-dark">·</span>
+
+    <div class="example" aria-label="Worked example of the steering choice">
+      <div class="example-head">
+        <p class="example-label">See the choice — the spell is SERENE, the chain sits on <strong>glas<span class="tail">s</span></strong></p>
+        <div class="slots slots-example" aria-hidden="true">
+          <span class="slot slot-gold">S</span>
+          <span class="slot slot-glow">E</span>
+          <span class="slot slot-dark">R</span>
+          <span class="slot slot-dark">E</span>
+          <span class="slot slot-dark">N</span>
+          <span class="slot slot-dark">E</span>
+        </div>
       </div>
-      <p class="example-text">
-        The chain sits on <strong>glas<span class="prompt-tail">s</span></strong>, so your word must start
-        with S. Play <strong>spher<span class="prompt-tail">e</span></strong> and it lands on E — the slot
-        ignites. Play <strong>stars</strong> instead and the chain drifts to S while the slot stays dark.
-      </p>
+      <p class="example-note">Your word must start with S. Two legal S-words, two very different landings:</p>
+      <div class="choice-row">
+        <div class="choice choice-good">
+          <p class="choice-word">spher<span class="tail">e</span></p>
+          <p class="choice-outcome">Lands on <strong>E</strong> — the glowing slot ignites gold, combo grows, steering points.</p>
+        </div>
+        <div class="choice choice-drift">
+          <p class="choice-word">star<span class="tail">s</span></p>
+          <p class="choice-outcome">Lands on <strong>S</strong> — the chain drifts on, the slot stays dark, combo resets.</p>
+        </div>
+      </div>
+      <p class="example-note">While you type, a live preview shows your landing letter and a four-point checklist confirms start, dictionary, steering, and freshness on every keystroke.</p>
     </div>
+
     <ul class="rules">
-      <li>Fill every slot to cast the spell. Cast <strong>three spells</strong> to win; each cast refills a heart.</li>
-      <li>Spells grow longer, timers shrink: 45s, then 35s, then 28s per word.</li>
-      <li>Three hearts: timeout or skip costs one; a wrong word costs none, but the clock keeps running.</li>
-      <li>Steering hits build a combo multiplier (×2, ×3, ×4); the score line shows the arithmetic.</li>
-      <li>Hints: opening letters of a steering word (−15), then the full word (−40). Two failed tries earn a free nudge.</li>
-      <li>If no word can steer to the glowing slot, it becomes a <em>wild echo</em> any landing fills in silver — the chain can never lock.</li>
+      <li>Fill every slot to cast the spell. Cast <strong>three spells</strong> to win — spells grow (5–6, 7–8, 9–10 letters) and the clock shrinks: 45s, 35s, 28s.</li>
+      <li>Your first word is a warm-up with no clock. Timeout or skip costs one of three hearts; a wrong word costs none, but the clock keeps running.</li>
+      <li>Steering hits build a combo multiplier (×2, ×3, ×4); longer words pay more, and the score line shows the arithmetic.</li>
+      <li>Hints: opening letters of a steering word (−15), then the full word (−40). Two failed tries on one prompt earn a free nudge.</li>
+      <li>Every spell is audited for at least four steering words per slot. If none remain, the slot becomes a <em>wild echo</em> any landing fills in silver. Tricky letters (X, Z, Q, J, K) warn with a count.</li>
     </ul>
-    <p class="controls-line">Controls: type anywhere, Enter to play a word, Esc to clear.</p>
-    <button id="start-button" class="btn btn-primary" type="button">Open the spellbook</button>
+    <div class="title-actions">
+      <div class="button-row">
+        <button id="start-button" class="btn btn-primary" type="button">Open the spellbook</button>
+        <button id="daily-button" class="btn" type="button">Daily Spell</button>
+      </div>
+      <p class="controls-line">Controls: type anywhere, Enter to play, Esc to clear.</p>
+    </div>
+    <p id="daily-line" class="best-line"></p>
     <p id="best-line" class="best-line"></p>
   </section>
 
@@ -68,6 +86,7 @@
   <section id="screen-play" class="panel" hidden aria-label="Game">
     <div class="hud">
       <span id="spell-label" class="hud-spell"></span>
+      <span id="mode-badge" class="hud-badge" hidden></span>
       <span id="hearts" class="hud-hearts" aria-label="3 of 3 hearts"></span>
       <span class="hud-score">Score <strong id="score">0</strong></span>
       <span id="combo" class="hud-combo">Combo —</span>
@@ -76,16 +95,18 @@
     <div id="slots" class="slots" aria-label="Spell slots"></div>
 
     <div class="prompt-line">
-      <span class="prompt-label">Chain is on</span>
+      <span class="prompt-label">Chain sits on</span>
       <span id="prompt-word" class="prompt-word"></span>
+      <span id="prompt-need" class="prompt-need"></span>
     </div>
+    <p id="tricky-line" class="tricky-line" hidden></p>
 
     <div class="timer" aria-hidden="true">
       <div id="timer-bar" class="timer-bar"></div>
     </div>
-    <p class="timer-line"><span id="timer-text">45s</span> for this word</p>
+    <p class="timer-line"><span id="timer-text">45s</span> <span id="timer-note">for this word</span></p>
 
-    <div id="landing-chip" class="landing-chip chip-idle" aria-live="polite"></div>
+    <div id="landing-chip" class="landing-chip chip-idle" aria-live="polite">Type a word to see where it lands.</div>
 
     <div class="input-row">
       <label class="visually-hidden" for="word-input">Your word</label>
@@ -107,10 +128,12 @@
 
     <h3 class="chain-heading">Your chain</h3>
     <div id="chain" class="chain"></div>
+    <p id="seed-line" class="seed-line"></p>
   </section>
 
   <!-- Spell cast celebration -->
   <section id="screen-cast" class="panel panel-cast" hidden aria-label="Spell cast">
+    <canvas id="confetti" class="confetti" aria-hidden="true"></canvas>
     <p class="cast-banner">Spell cast!</p>
     <div id="cast-spell" class="slots slots-cast"></div>
     <p id="cast-bonus" class="cast-bonus"></p>
@@ -121,12 +144,26 @@
   <!-- Victory / game over -->
   <section id="screen-end" class="panel" hidden aria-label="Run recap">
     <h2 id="end-title"></h2>
+    <p id="end-rank" class="end-rank"></p>
     <div id="end-spells"></div>
     <div id="end-stats" class="end-stats"></div>
+    <div class="share-card">
+      <label for="share-text">Share your run</label>
+      <div class="share-row">
+        <textarea id="share-text" readonly rows="3"></textarea>
+        <div class="share-side">
+          <button id="copy-button" class="btn" type="button">Copy result</button>
+          <span id="copy-note" class="copy-note" aria-live="polite"></span>
+        </div>
+      </div>
+    </div>
     <h3 class="chain-heading">The full chain</h3>
     <div id="end-chain" class="chain"></div>
     <p id="end-best" class="best-line"></p>
-    <button id="again-button" class="btn btn-primary" type="button">Play again</button>
+    <div class="button-row">
+      <button id="again-button" class="btn btn-primary" type="button">Play again</button>
+      <button id="end-daily-button" class="btn" type="button">Daily Spell</button>
+    </div>
   </section>
 </main>
 <script type="module" src="src/main.js"></script>

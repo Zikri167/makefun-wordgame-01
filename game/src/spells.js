@@ -1,67 +1,80 @@
-// Curated spell words and seed words for Spellchain.
+// Spellchain v4 spell catalogue.
 //
-// Every spell below was checked against the steering matrix: for each pair
-// of neighbouring letters in the spell, at least four dictionary words start
-// with the first letter and end with the second (in practice these pools
-// clear seven). That is what guarantees a steering word exists at every
-// slot when the chain arrives on the previous slot letter.
+// A spell is a word shown as a row of rune slots. The first slot starts
+// lit; the player steers the chain so each played word lands on the next
+// slot letter. Every spell below was audited against the steering matrix
+// derived from the shipped dictionary: each adjacent pair of letters in
+// the spell has at least four dictionary words that start with the first
+// letter of the pair and end with the second, so a steering word always
+// exists on a fresh chain. The audit lives in the work-dir test script
+// and is re-run before every release.
 //
-// A run opens each spell with a seed word whose last letter is the spell's
-// first letter, so the first slot starts filled and the chain begins exactly
-// where the curation proof expects it.
+// Stage 1 spells run five to six letters with a generous clock, stage 2
+// seven to eight, and stage 3 nine to ten against the shortest clock.
 
-export const SPELL_POOLS = [
-  // Spell one: five or six letters, a gentle introduction.
-  ["serene", "gentle", "tender", "sphere", "ashes", "fresh", "sweet", "order", "steer", "desert"],
-  // Spell two: seven or eight letters.
-  ["mystery", "serenest", "gentlest", "blessed", "spheres", "sweetest", "freshest", "stormed"],
-  // Spell three: nine or ten letters, the grand finale.
-  ["strengthen", "strengths", "gentleness", "tenderness", "sereneness", "sweetness", "freshness"],
+export const STAGES = [
+  {
+    label: "Spell 1 of 3",
+    secondsPerWord: 45,
+    spells: [
+      "serene", "gentle", "tender", "pledge", "ashen",
+      "seeds", "hedge", "sparks", "nettle", "stones",
+    ],
+  },
+  {
+    label: "Spell 2 of 3",
+    secondsPerWord: 35,
+    spells: [
+      "mystery", "amethyst", "strength", "blessed", "stormed",
+      "serenest", "gentlest", "sweetest", "freshest", "restless",
+    ],
+  },
+  {
+    label: "Spell 3 of 3",
+    secondsPerWord: 28,
+    spells: [
+      "strengthen", "sereneness", "gentleness", "tenderness",
+      "strengths", "speedster", "sweeteners", "fresheners",
+    ],
+  },
 ];
 
-// Seconds allowed per word at each spell stage.
-export const SPELL_TIMERS = [45, 35, 28];
+// Small deterministic PRNG (mulberry32) so seeded and daily runs replay
+// identically on every machine.
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function next() {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
-// A one-line flavour for each spell, shown beside its name so the three
-// casts feel like distinct incantations rather than bare letter rows.
-export const SPELL_FLAVOR = {
-  serene: "the calm ward",
-  gentle: "the soft hand",
-  tender: "the kind word",
-  sphere: "the round ward",
-  ashes: "the ember ward",
-  fresh: "the morning ward",
-  sweet: "the honey ward",
-  order: "the steady ward",
-  steer: "the guiding ward",
-  desert: "the dry ward",
-  mystery: "the veiled ward",
-  serenest: "the stillest ward",
-  gentlest: "the softest ward",
-  blessed: "the hallowed ward",
-  spheres: "the twin orbs",
-  sweetest: "the honeyed ward",
-  freshest: "the dawn ward",
-  stormed: "the thunder ward",
-  strengthen: "the iron ward",
-  strengths: "the many wards",
-  gentleness: "the softest ward of all",
-  tenderness: "the kindest ward of all",
-  sereneness: "the calmest ward of all",
-  sweetness: "the honeyed ward of all",
-  freshness: "the dawn ward of all",
-};
+// Fold an arbitrary string (a date, a shared seed) into a 32-bit seed.
+export function hashSeed(text) {
+  let h = 2166136261 >>> 0;
+  const s = String(text);
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
 
-// Friendly opening words, grouped by the letter they end with. Each spell
-// starts from a seed ending in the spell's first letter.
-export const SEED_WORDS = {
-  a: ["alpha", "arena", "camera", "drama", "panda", "zebra"],
-  b: ["climb", "herb", "bulb", "bomb", "thumb"],
-  d: ["wind", "gold", "field", "world", "island", "diamond"],
-  f: ["leaf", "wolf", "cliff", "dwarf", "scarf", "belief"],
-  g: ["song", "king", "ring", "spring", "morning", "evening"],
-  m: ["dream", "storm", "album", "museum"],
-  o: ["also", "audio", "avocado", "photo", "piano", "volcano"],
-  s: ["glass", "stars", "grass", "dress", "kiss", "boss", "atlas"],
-  t: ["light", "night", "heart", "forest", "secret", "velvet"],
-};
+// Draw one spell per stage from the seeded stream. The three spells in a
+// run are always distinct words.
+export function drawSpells(rng) {
+  const chosen = [];
+  for (const stage of STAGES) {
+    let pick = stage.spells[Math.floor(rng() * stage.spells.length)];
+    let guard = 0;
+    while (chosen.includes(pick) && guard < 40) {
+      pick = stage.spells[Math.floor(rng() * stage.spells.length)];
+      guard += 1;
+    }
+    chosen.push(pick);
+  }
+  return chosen;
+}
